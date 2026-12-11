@@ -1,0 +1,7 @@
+# ISO-specific overrides for parch-installer go here.
+# Drop-in files can also be placed in /etc/parch-installer/conf.d/*.toml.
+#
+# Example:
+# [distro]
+# name = "Parch Linux"
+# edition = "Hyprland"

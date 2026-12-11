@@ -1,0 +1,263 @@
+/* Parch Installer GTK4 / libadwaita stylesheet */
+
+.page-title {
+  font-size: 1.65em;
+  font-weight: 800;
+}
+
+.page-subtitle {
+  opacity: 0.85;
+}
+
+.sidebar-brand {
+  padding: 6px 8px 10px 8px;
+  border-bottom: 1px solid alpha(@borders, 0.45);
+}
+
+.step-row {
+  border-radius: 10px;
+  padding: 6px 10px;
+  margin: 1px 4px;
+}
+
+.step-row.step-active {
+  background-color: alpha(@accent_bg_color, 0.16);
+  color: @accent_color;
+  font-weight: 700;
+}
+
+.step-row.step-done {
+  opacity: 0.92;
+}
+
+.spec-chip {
+  border-radius: 10px;
+  padding: 6px 12px;
+  background-color: alpha(@card_bg_color, 0.85);
+  border: 1px solid alpha(@borders, 0.55);
+  font-size: 0.88em;
+}
+
+.status-pill {
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-size: 0.84em;
+  font-weight: 700;
+}
+
+.mode-badge {
+  border-radius: 10px;
+  padding: 8px 14px;
+  font-size: 0.90em;
+  font-weight: 700;
+}
+
+.status-pass {
+  background-color: alpha(@success_color, 0.18);
+  color: @success_color;
+}
+
+.status-warn {
+  background-color: alpha(@warning_color, 0.20);
+  color: @warning_color;
+}
+
+.status-fail {
+  background-color: alpha(@error_color, 0.20);
+  color: @error_color;
+}
+
+.status-info {
+  background-color: alpha(@accent_bg_color, 0.18);
+  color: @accent_color;
+}
+
+.inline-hint {
+  font-size: 0.88em;
+  margin-top: 2px;
+}
+
+.inline-hint.warn {
+  color: @warning_color;
+}
+
+.inline-hint.err {
+  color: @error_color;
+}
+
+.inline-hint.ok {
+  color: @success_color;
+}
+
+.install-log {
+  font-family: monospace;
+  font-size: 0.91em;
+  padding: 10px;
+}
+
+/* Hero Slideshow */
+.slideshow-frame {
+  border-radius: 18px;
+  background: linear-gradient(135deg, alpha(@accent_bg_color, 0.16), alpha(@card_bg_color, 0.96));
+  border: 1px solid alpha(@accent_color, 0.28);
+}
+
+.slide-card {
+  padding: 28px 40px;
+  min-height: 260px;
+}
+
+.slide-icon-wrap {
+  background-color: alpha(@accent_bg_color, 0.20);
+  border: 1px solid alpha(@accent_color, 0.35);
+  border-radius: 999px;
+  padding: 18px;
+  color: @accent_color;
+}
+
+.slide-badge {
+  border-radius: 999px;
+  padding: 3px 12px;
+  font-size: 0.78em;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  background-color: alpha(@accent_bg_color, 0.22);
+  color: @accent_color;
+}
+
+.slide-title {
+  font-size: 1.55em;
+  font-weight: 800;
+}
+
+.slide-body {
+  font-size: 1.04em;
+  opacity: 0.88;
+}
+
+button.slide-dot {
+  min-width: 8px;
+  min-height: 8px;
+  padding: 0;
+  margin: 0;
+  border: none;
+  box-shadow: none;
+  border-radius: 999px;
+  background-color: alpha(@view_fg_color, 0.28);
+  transition: min-width 180ms ease, background-color 180ms ease;
+}
+
+button.slide-dot:hover {
+  background-color: alpha(@view_fg_color, 0.50);
+}
+
+button.slide-dot.active {
+  min-width: 18px;
+  background-color: @accent_color;
+}
+
+banner.rounded-banner,
+banner.rounded-banner > revealer,
+banner.rounded-banner > revealer > widget {
+  border-radius: 12px;
+}
+
+/* Phase Stepper */
+.stepper-pill {
+  border-radius: 8px;
+  padding: 5px 10px;
+  font-size: 0.82em;
+  background-color: alpha(@view_fg_color, 0.07);
+  opacity: 0.65;
+}
+
+.stepper-pill.active {
+  background-color: alpha(@accent_bg_color, 0.20);
+  color: @accent_color;
+  font-weight: 700;
+  opacity: 1.0;
+}
+
+.stepper-pill.done {
+  background-color: alpha(@success_color, 0.16);
+  color: @success_color;
+  opacity: 0.95;
+}
+
+/* Visual Partition Bar & Dual-Boot Split */
+.partition-bar {
+  background-color: alpha(@view_fg_color, 0.08);
+  border-radius: 10px;
+  padding: 4px;
+  border: 1px solid alpha(@borders, 0.7);
+}
+
+.part-seg {
+  border-radius: 6px;
+  padding: 4px 8px;
+  min-width: 34px;
+  font-size: 0.82em;
+  font-weight: 700;
+  border: 1px solid transparent;
+}
+
+.part-seg.selected {
+  border: 2px solid @accent_color;
+}
+
+.part-fs-btrfs {
+  background-color: alpha(#2ec27e, 0.30);
+}
+
+.part-fs-ext4 {
+  background-color: alpha(#3584e4, 0.30);
+}
+
+.part-fs-fat32 {
+  background-color: alpha(#e5a50a, 0.30);
+}
+
+.part-fs-swap {
+  background-color: alpha(#c061cb, 0.30);
+}
+
+.part-fs-other {
+  background-color: alpha(#9a9996, 0.28);
+}
+
+.part-fs-free {
+  background-color: transparent;
+  border: 1px dashed alpha(@view_fg_color, 0.35);
+  opacity: 0.82;
+}
+
+.split-left {
+  background-color: alpha(#e5a50a, 0.28);
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-weight: 700;
+}
+
+.split-right {
+  background-color: alpha(#2ec27e, 0.30);
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-weight: 700;
+}
+
+.plugin-preview-img {
+  border-radius: 12px;
+  border: 1px solid alpha(@borders, 0.6);
+}
+
+/* Clear focus ring for keyboard and AT-SPI2 / Orca navigation */
+button:focus-visible,
+row:focus-visible,
+entry:focus-visible,
+checkbutton:focus-visible,
+switch:focus-visible,
+dropdown:focus-visible,
+scale:focus-visible {
+  outline: 2px solid @accent_color;
+  outline-offset: 2px;
+}

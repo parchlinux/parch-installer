@@ -1,0 +1,104 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $ParchKeyboardPage : Adw.Bin {
+  vexpand: true;
+  hexpand: true;
+
+  child: Gtk.ScrolledWindow {
+    vexpand: true;
+    hexpand: true;
+    hscrollbar-policy: never;
+
+    child: Box {
+    orientation: vertical;
+    margin-top: 24;
+    margin-bottom: 24;
+    margin-start: 24;
+    margin-end: 24;
+
+    Adw.Clamp {
+      maximum-size: 780;
+      tightening-threshold: 560;
+
+      child: Box {
+        orientation: vertical;
+        spacing: 16;
+
+        Box {
+          orientation: vertical;
+          spacing: 6;
+          margin-bottom: 8;
+
+          Label title_label {
+            label: "Keyboard Layout";
+            xalign: 0;
+            wrap: true;
+            focusable: true;
+            styles ["page-title"]
+          }
+
+          Label {
+            label: "Select your keyboard layout and verify keys in the test box below.";
+            xalign: 0;
+            wrap: true;
+            styles ["page-subtitle"]
+          }
+        }
+
+        Adw.PreferencesGroup {
+          title: "Layout Selection";
+
+          SearchEntry search_entry {
+            placeholder-text: "Filter keyboard layouts...";
+            margin-bottom: 8;
+
+            accessibility {
+              label: "Filter Keyboard Layouts";
+            }
+          }
+
+          ScrolledWindow {
+            min-content-height: 230;
+            hscrollbar-policy: never;
+
+            child: ListBox kb_list {
+              selection-mode: single;
+              styles ["boxed-list"]
+
+              accessibility {
+                label: "Keyboard Layouts";
+              }
+            };
+          }
+        }
+
+        Adw.PreferencesGroup {
+          title: "Variant and Test";
+
+          Adw.ActionRow active_xkb_row {
+            title: "Selected Keymap";
+            subtitle: "Layout: us";
+          }
+
+          Adw.EntryRow variant_row {
+            title: "Variant (optional)";
+
+            accessibility {
+              label: "Keyboard Variant";
+            }
+          }
+
+          Adw.EntryRow test_row {
+            title: "Type here to test your keyboard";
+
+            accessibility {
+              label: "Keyboard Test Input";
+            }
+          }
+        }
+      };
+    }
+    };
+  };
+}

@@ -1,0 +1,208 @@
+# Default configuration for parch-installer.
+# Do not edit this packaged baseline during ISO builds; place overrides in:
+#   /etc/parch-installer/config.toml
+#   /etc/parch-installer/conf.d/*.toml
+
+[distro]
+name = "Parch Linux"
+edition = ""
+version = "rolling"
+logo_icon = "org.parchlinux.Installer"
+logo_path = ""
+window_title = "{distro_label} Installer"
+welcome_title = "Welcome to {distro_label} installation"
+welcome_subtitle = "Follow the guided steps to install {distro_label} on your system."
+finished_title = "{distro_label} installation complete!"
+finished_subtitle = "You can now restart your computer and boot into {distro_label}."
+support_url = "https://forum.parchlinux.com/"
+live_user = "liveuser"
+
+[branding]
+# Slideshow items displayed on the installation progress page.
+# Each entry accepts: title, body, icon_name, badge
+[[branding.slides]]
+title = "Welcome to Parch Linux"
+body = ""
+icon_name = "org.parchlinux.Installer"
+badge = "PARCH LINUX"
+
+[[branding.slides]]
+title = "Privacy"
+body = "Your Data is your Data. Unlike any other proprietary operating systems, Parch Linux respects your privacy and doesn't collect any information or data from you."
+icon_name = "security-high-symbolic"
+badge = "PRIVACY"
+
+[[branding.slides]]
+title = "Owned by You, Built for All"
+body = "Community crafted from Arch's roots, Parch empowers every user to claim their system without corporate chains."
+icon_name = "system-users-symbolic"
+badge = "COMMUNITY"
+
+[[branding.slides]]
+title = "One Soul, Many Machines"
+body = "From handheld to workstation, Parch runs the same heartbeat everywhere."
+icon_name = "computer-symbolic"
+badge = "VERSATILE"
+
+[[branding.slides]]
+title = "Always Upstream, Never Stale"
+body = "We track Arch closely. You get updates fast, packages clean, and surprises rare."
+icon_name = "software-update-available-symbolic"
+badge = "UPSTREAM"
+
+[[branding.slides]]
+title = "Install and Ignite"
+body = "Skip the scripts — Parch installer lights the fuse, launching you into Arch's fire with simplicity and speed."
+icon_name = "system-software-install-symbolic"
+badge = "FAST INSTALL"
+
+[[branding.slides]]
+title = "Born from Rebellion, Raised by Code"
+body = "Parch Linux is a reminder that systems can still be elegant, fast, and ours. Not theirs."
+icon_name = "utilities-terminal-symbolic"
+badge = "OPEN SOURCE"
+
+[[branding.slides]]
+title = "Freedom's Quiet Call"
+body = "Without fanfare, Parch hands you Arch's tools — customize, control, create in a space that's truly yours."
+icon_name = "preferences-system-symbolic"
+badge = "FREEDOM"
+
+[[branding.slides]]
+title = "Minimal by Design, Maximal by Intent"
+body = "Start with nothing. Build everything. That's not a limitation that's freedom."
+icon_name = "applications-system-symbolic"
+badge = "MINIMAL"
+
+[[branding.slides]]
+title = "Thanks for Installing"
+body = ""
+icon_name = "starred-symbolic"
+badge = "THANK YOU"
+
+[workflow]
+# Core page IDs:
+#   welcome, locale, keyboard, parch_settings, partition, users, summary, install, finished
+# External pages can be inserted via "choice:<id>" or "plugin:<id>".
+steps = [
+  "welcome",
+  "locale",
+  "keyboard",
+  "parch_settings",
+  "partition",
+  "users",
+  "summary",
+  "install",
+  "finished",
+]
+
+[requirements]
+min_storage_gib = 15.0
+min_ram_gib = 2.0
+require_internet = false
+warn_on_battery = true
+warn_secure_boot = true
+
+[locale]
+default_timezone = "UTC"
+default_locale = "en_US.UTF-8"
+default_keyboard_layout = "us"
+default_keyboard_variant = ""
+
+[parch]
+allow_migration = true
+default_online_mode = true
+default_get_latest_packages = true
+default_rtc_mode = "auto"         # auto | localtime | utc
+default_hidpi_autoscale = true
+default_battery_guard = false
+default_battery_limit = 80        # 50..100
+default_zram = true
+zram_fraction = 0.5
+systuner_enabled = true
+plymouth_enabled = true
+plymouth_packages = ["plymouth", "parch-plymouth-waves"]
+plymouth_theme = "parch-waves"
+keyring_packages = ["archlinux-keyring"]
+network_retries = 4
+pre_update_commands = []
+
+[partition]
+default_mode = "erase"            # erase | alongside | refresh | manual
+default_filesystem = "btrfs"      # btrfs | ext4
+efi_size_mib = 512
+default_swap_mode = "file"        # none | file | file-hibernate | partition | partition-hibernate
+min_disk_gib = 15.0
+btrfs_subvolumes = [
+  ["/", "/@"],
+  ["/home", "/@home"],
+  ["/var/cache", "/@cache"],
+  ["/var/log", "/@log"],
+]
+btrfs_swap_subvolume = ["/@swap", "/swap"]
+
+[source]
+rootfs_candidates = [
+  "/run/archiso/airootfs",
+  "/run/archiso/sfs/airootfs/airootfs.img",
+  "/run/archiso/bootmnt/arch/x86_64/airootfs.sfs",
+  "/run/archiso/bootmnt/arch/x86_64/airootfs.erofs",
+]
+bootmnt_dir = "/run/archiso/bootmnt"
+kernel_rel_paths = [
+  "arch/boot/x86_64/vmlinuz-linux",
+  "arch/boot/x86_64/vmlinuz-linux-zen",
+  "arch/boot/x86_64/vmlinuz-linux-lts",
+]
+
+[bootloader]
+backend = "refind"                # refind | grub (automatically falls back to grub on Legacy BIOS)
+experimental_enabled = true       # Enabled by default; set false in ISO config to restrict to GRUB
+allowed_backends = ["refind", "grub"]
+allow_user_selection = true       # Show bootloader selector in Parch Settings by default
+grub_id = "Parch"
+timeout_seconds = 5
+refind_conf_candidates = [
+  "/etc/parch-installer/refind.conf",
+  "/etc/refind.d/refind.conf",
+  "/etc/refind.conf",
+]
+refind_theme_dirs = [
+  "/usr/share/refind/themes",
+  "/etc/refind.d/themes",
+]
+
+[nvidia]
+# source = "auto" behavior:
+#   - No NVIDIA GPU: skipped
+#   - Pre-Turing legacy GPUs (device_id < 0x1e00): in-kernel nouveau only
+#   - Turing+ (RTX 20xx / GTX 16xx and newer): nvidia-open installed ONLY when Online Mode is active;
+#     otherwise safely stays on in-kernel nouveau.
+source = "auto"                   # auto | open | nouveau | none
+open_packages = ["nvidia-open", "nvidia-utils", "lib32-nvidia-utils", "egl-wayland"]
+prime_packages = ["nvidia-prime"]
+kernel_params = ["nvidia_drm.modeset=1", "nvidia_drm.fbdev=1"]
+mkinitcpio_modules = ["nvidia", "nvidia_modeset", "nvidia_uvm", "nvidia_drm"]
+enable_power_services = true
+
+[packages]
+# Live-only packages removed from the installed target system via pacman -Rns.
+remove = [
+  "parch-installer",
+  "arch-install-scripts",
+]
+
+[cleanup]
+remove_files = [
+  "/etc/sudoers.d/g_wheel",
+  "/etc/systemd/system/getty@tty1.service.d/autologin.conf",
+  "/etc/systemd/system/multi-user.target.wants/pacman-init.service",
+  "/etc/systemd/system/multi-user.target.wants/livecd-talk.service",
+  "/etc/systemd/system/etc-pacman.d-gnupg.mount",
+  "/root/.automated_script.sh",
+  "/root/.zlogin",
+  "/etc/mkinitcpio.conf.d/archiso.conf",
+  "/etc/mkinitcpio.d/linux.preset.pacnew",
+]
+move_files = []
+post_commands = []

@@ -1,0 +1,149 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $ParchInstallPage : Adw.Bin {
+  vexpand: true;
+  hexpand: true;
+
+  child: Gtk.ScrolledWindow {
+    vexpand: true;
+    hexpand: true;
+    hscrollbar-policy: never;
+
+    child: Box {
+    orientation: vertical;
+    margin-top: 24;
+    margin-bottom: 24;
+    margin-start: 24;
+    margin-end: 24;
+
+    Adw.Clamp {
+      maximum-size: 840;
+      tightening-threshold: 600;
+
+      child: Box {
+        orientation: vertical;
+        spacing: 18;
+
+        Box {
+          orientation: vertical;
+          spacing: 6;
+
+          Label title_label {
+            label: "Installing System";
+            xalign: 0;
+            wrap: true;
+            focusable: true;
+            styles ["page-title"]
+          }
+
+          Label {
+            label: "Please wait while files, packages, drivers, and boot configuration are written to disk.";
+            xalign: 0;
+            wrap: true;
+            styles ["page-subtitle"]
+          }
+        }
+
+        Box slideshow_frame {
+          orientation: vertical;
+          overflow: hidden;
+          height-request: 280;
+          styles ["slideshow-frame"]
+
+          Adw.Carousel carousel {
+            allow-mouse-drag: true;
+            allow-scroll-wheel: true;
+            allow-long-swipes: true;
+            hexpand: true;
+            vexpand: true;
+          }
+        }
+
+        Box nav_box {
+          orientation: horizontal;
+          spacing: 12;
+          halign: center;
+
+          Button prev_slide_btn {
+            icon-name: "go-previous-symbolic";
+            tooltip-text: "Previous Slide";
+            styles ["circular", "flat"]
+          }
+
+          Box dots_box {
+            orientation: horizontal;
+            spacing: 6;
+            valign: center;
+          }
+
+          Button next_slide_btn {
+            icon-name: "go-next-symbolic";
+            tooltip-text: "Next Slide";
+            styles ["circular", "flat"]
+          }
+        }
+
+        Box stepper_box {
+          orientation: horizontal;
+          spacing: 6;
+          halign: center;
+          homogeneous: true;
+        }
+
+        Label phase_label {
+          label: "Preparing installation...";
+          xalign: 0;
+          wrap: true;
+          accessible-role: status;
+          styles ["heading"]
+        }
+
+        ProgressBar progress_bar {
+          show-text: true;
+          fraction: 0.02;
+
+          accessibility {
+            label: "Installation Progress";
+          }
+        }
+
+        Expander {
+          label: "Installation Details and Live Log";
+          expanded: false;
+
+          child: Box {
+            orientation: vertical;
+            spacing: 8;
+
+            Box {
+              orientation: horizontal;
+              halign: end;
+
+              Button copy_log_btn {
+                label: "Copy Log";
+                styles ["flat"]
+              }
+            }
+
+            ScrolledWindow {
+              min-content-height: 200;
+
+              child: TextView log_view {
+                editable: false;
+                monospace: true;
+                wrap-mode: word_char;
+                styles ["install-log"]
+
+                accessibility {
+                  label: "Installation Log";
+                }
+              };
+            }
+          };
+        }
+      };
+    }
+    };
+  };
+}

@@ -1,0 +1,139 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $ParchUsersPage : Adw.Bin {
+  vexpand: true;
+  hexpand: true;
+
+  child: Gtk.ScrolledWindow {
+    vexpand: true;
+    hexpand: true;
+    hscrollbar-policy: never;
+
+    child: Box {
+    orientation: vertical;
+    margin-top: 24;
+    margin-bottom: 24;
+    margin-start: 24;
+    margin-end: 24;
+
+    Adw.Clamp {
+      maximum-size: 780;
+      tightening-threshold: 560;
+
+      child: Box {
+        orientation: vertical;
+        spacing: 16;
+
+        Box {
+          orientation: vertical;
+          spacing: 6;
+          margin-bottom: 8;
+
+          Label title_label {
+            label: "Create User Account";
+            xalign: 0;
+            wrap: true;
+            focusable: true;
+            styles ["page-title"]
+          }
+
+          Label {
+            label: "Create your administrator account (sudo enabled, root account locked by default).";
+            xalign: 0;
+            wrap: true;
+            styles ["page-subtitle"]
+          }
+        }
+
+        Adw.PreferencesGroup {
+          title: "Account Details";
+
+          Adw.EntryRow full_name_row {
+            title: "Full Name";
+          }
+
+          Adw.EntryRow username_row {
+            title: "Username";
+          }
+
+          Adw.EntryRow hostname_row {
+            title: "Hostname";
+          }
+
+          Adw.PasswordEntryRow pw_row {
+            title: "Password";
+          }
+
+          Adw.PasswordEntryRow pw_confirm_row {
+            title: "Confirm Password";
+          }
+
+          Adw.SwitchRow autologin_row {
+            title: "Log in automatically without asking for a password";
+            active: false;
+          }
+        }
+
+        Box {
+          orientation: vertical;
+          spacing: 6;
+
+          Box {
+            orientation: horizontal;
+            spacing: 10;
+
+            Label pw_strength_label {
+              label: "Password strength: Enter a password";
+              xalign: 0;
+              hexpand: true;
+              styles ["caption"]
+            }
+
+            Label caps_warning_label {
+              label: "Caps Lock is ON";
+              visible: false;
+              styles ["inline-hint", "warn"]
+            }
+          }
+
+          LevelBar pw_strength_bar {
+            min-value: 0;
+            max-value: 4;
+            value: 0;
+          }
+
+          Label user_validation_label {
+            xalign: 0;
+            wrap: true;
+            visible: false;
+            accessible-role: status;
+            styles ["inline-hint", "err"]
+          }
+        }
+
+        Adw.PreferencesGroup mig_group {
+          title: "Data Migration";
+          description: "Select an existing user account and categories to import.";
+          visible: false;
+
+          Adw.ActionRow scan_row {
+            title: "Scan Existing Disks";
+            subtitle: "Detect Windows or Linux home folders for data import.";
+
+            [suffix]
+            Button scan_btn {
+              label: "Scan Now";
+              valign: center;
+            }
+          }
+
+          Adw.ComboRow cand_row {
+            title: "Source Account";
+          }
+        }
+      };
+    }
+    };
+  };
+}

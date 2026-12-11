@@ -1,0 +1,102 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $ParchLocalePage : Adw.Bin {
+  vexpand: true;
+  hexpand: true;
+
+  child: Gtk.ScrolledWindow {
+    vexpand: true;
+    hexpand: true;
+    hscrollbar-policy: never;
+
+    child: Box {
+    orientation: vertical;
+    margin-top: 24;
+    margin-bottom: 24;
+    margin-start: 24;
+    margin-end: 24;
+
+    Adw.Clamp {
+      maximum-size: 780;
+      tightening-threshold: 560;
+
+      child: Box {
+        orientation: vertical;
+        spacing: 16;
+
+        Box {
+          orientation: vertical;
+          spacing: 6;
+          margin-bottom: 8;
+
+          Label title_label {
+            label: "Region and Timezone";
+            xalign: 0;
+            wrap: true;
+            focusable: true;
+            styles ["page-title"]
+          }
+
+          Label {
+            label: "Choose your timezone and default system locale.";
+            xalign: 0;
+            wrap: true;
+            styles ["page-subtitle"]
+          }
+        }
+
+        Adw.PreferencesGroup {
+          title: "System Locale";
+
+          Adw.ComboRow locale_row {
+            title: "Language and Regional Format";
+
+            accessibility {
+              label: "System Locale";
+            }
+          }
+
+          Adw.ActionRow live_clock_row {
+            title: "Selected Local Time Preview";
+            subtitle: "UTC";
+
+            [prefix]
+            Image {
+              icon-name: "preferences-system-time-symbolic";
+            }
+          }
+        }
+
+        Adw.PreferencesGroup {
+          title: "Timezone";
+
+          SearchEntry search_entry {
+            placeholder-text: "Search timezone (e.g. Asia/Tehran, Europe/Berlin)...";
+            margin-bottom: 8;
+
+            accessibility {
+              label: "Search Timezone";
+            }
+          }
+
+          ScrolledWindow {
+            min-content-height: 250;
+            vexpand: true;
+            hscrollbar-policy: never;
+
+            child: ListBox tz_list {
+              selection-mode: single;
+              styles ["boxed-list"]
+
+              accessibility {
+                label: "Available Timezones";
+              }
+            };
+          }
+        }
+      };
+    }
+    };
+  };
+}

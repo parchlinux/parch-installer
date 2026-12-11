@@ -1,0 +1,367 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $ParchPartitionPage : Adw.Bin {
+  vexpand: true;
+  hexpand: true;
+
+  child: Gtk.ScrolledWindow {
+    vexpand: true;
+    hexpand: true;
+    hscrollbar-policy: never;
+
+    child: Box {
+    orientation: vertical;
+    margin-top: 24;
+    margin-bottom: 24;
+    margin-start: 24;
+    margin-end: 24;
+
+    Adw.Clamp {
+      maximum-size: 840;
+      tightening-threshold: 600;
+
+      child: Box {
+        orientation: vertical;
+        spacing: 16;
+
+        Box {
+          orientation: horizontal;
+          spacing: 12;
+
+          Box {
+            orientation: vertical;
+            spacing: 6;
+            hexpand: true;
+
+            Label title_label {
+              label: "Storage and Partitioning";
+              xalign: 0;
+              wrap: true;
+              focusable: true;
+              styles ["page-title"]
+            }
+
+            Label {
+              label: "Choose automatic setup, Dual-Boot resize, System Refresh, or the interactive partition editor.";
+              xalign: 0;
+              wrap: true;
+              styles ["page-subtitle"]
+            }
+          }
+
+          Button refresh_disks_btn {
+            label: "Refresh Disks";
+            valign: center;
+            styles ["pill"]
+          }
+        }
+
+        Adw.PreferencesGroup {
+          title: "Installation Mode";
+
+          Adw.ComboRow mode_row {
+            title: "Mode";
+          }
+        }
+
+        Adw.PreferencesGroup erase_group {
+          title: "Erase Disk Target";
+
+          Adw.ComboRow disk_row {
+            title: "Target Disk";
+            use-subtitle: true;
+          }
+
+          Adw.ComboRow fs_row {
+            title: "Filesystem";
+            use-subtitle: true;
+          }
+
+          Adw.ComboRow swap_row {
+            title: "Swap Configuration";
+            use-subtitle: true;
+          }
+
+          Adw.SwitchRow erase_home_row {
+            title: "Separate /home Partition";
+            subtitle: "Place /home on its own dedicated ext4 partition and keep system files on Root (/).";
+          }
+
+          Adw.SpinRow erase_root_size_row {
+            title: "Root (/) Partition Size (GiB)";
+            subtitle: "Remaining space will be allocated automatically to /home.";
+            visible: false;
+          }
+
+          Adw.SwitchRow encrypt_row {
+            title: "Encrypt System Partition (LUKS2)";
+            subtitle: "Protect your data with full-disk encryption.";
+          }
+
+          Adw.PasswordEntryRow luks_pass_row {
+            title: "Encryption Passphrase";
+            visible: false;
+          }
+
+          Adw.ActionRow erase_preview_row {
+            title: "Planned Layout Preview";
+            subtitle: "Select a disk to preview partition table and subvolumes.";
+          }
+        }
+
+        Box alongside_box {
+          orientation: vertical;
+          spacing: 14;
+          visible: false;
+
+          Adw.PreferencesGroup {
+            title: "Install Alongside Existing OS (Dual-Boot)";
+            description: "Shrink an existing partition cleanly or use unallocated space while preserving your existing OS and EFI entries.";
+
+            Adw.ComboRow alongside_target_row {
+              title: "Shrink Partition / Target Space";
+              use-subtitle: true;
+            }
+
+            Adw.ActionRow alongside_hibernation_row {
+              title: "Windows Fast Startup / Hibernation Warning";
+              subtitle: "Clean shutdown recommended before resizing NTFS.";
+              visible: false;
+
+              [prefix]
+              Image {
+                icon-name: "dialog-warning-symbolic";
+              }
+            }
+
+            Adw.ComboRow alongside_fs_row {
+              title: "New System Filesystem";
+              use-subtitle: true;
+            }
+
+            Adw.ActionRow alongside_esp_row {
+              title: "Boot Partition Handling";
+              subtitle: "Scanning EFI System Partition...";
+            }
+          }
+
+          Box {
+            orientation: vertical;
+            spacing: 10;
+            styles ["card"]
+            margin-top: 4;
+
+            Label {
+              label: "Adjust Dual-Boot Space Allocation";
+              xalign: 0;
+              margin-top: 10;
+              margin-start: 12;
+              styles ["heading"]
+            }
+
+            Box {
+              orientation: horizontal;
+              spacing: 12;
+              margin-start: 12;
+              margin-end: 12;
+
+              Label alongside_left_label {
+                label: "Existing OS";
+                xalign: 0;
+                hexpand: true;
+                styles ["caption-heading"]
+              }
+
+              Label alongside_right_label {
+                label: "Parch Linux";
+                xalign: 1;
+                hexpand: true;
+                styles ["caption-heading"]
+              }
+            }
+
+            DrawingArea alongside_split_bar {
+              height-request: 54;
+              hexpand: true;
+              margin-start: 12;
+              margin-end: 12;
+              tooltip-text: "Drag the divider handle with the mouse to adjust partition sizes";
+
+              accessibility {
+                label: "Interactive Dual-Boot Space Allocation Bar";
+              }
+            }
+
+            Scale alongside_scale {
+              orientation: horizontal;
+              hexpand: true;
+              draw-value: false;
+              margin-start: 12;
+              margin-end: 12;
+
+              accessibility {
+                label: "Parch Linux Partition Size Slider";
+              }
+            }
+
+            ListBox {
+              selection-mode: none;
+              margin-start: 12;
+              margin-end: 12;
+              margin-bottom: 10;
+              styles ["boxed-list"]
+
+              Adw.SpinRow alongside_spin_row {
+                title: "New Partition Size (GiB)";
+              }
+            }
+          }
+        }
+
+        Adw.PreferencesGroup refresh_group {
+          title: "Refresh Existing System";
+          description: "Keeps your existing /home data intact while reinstalling the operating system.";
+          visible: false;
+
+          Adw.ComboRow refresh_root_row {
+            title: "Root Partition (/)";
+            use-subtitle: true;
+          }
+
+          Adw.ComboRow refresh_efi_row {
+            title: "EFI System Partition (/boot/efi)";
+            use-subtitle: true;
+          }
+
+          Adw.ComboRow refresh_home_row {
+            title: "Existing Home Partition (/home, optional for Btrfs)";
+            use-subtitle: true;
+          }
+
+          Adw.SwitchRow refresh_migrate_home_row {
+            title: "Move /home to a New Separate Partition";
+            subtitle: "Create a dedicated /home partition and safely copy existing /home data before refreshing Root.";
+          }
+
+          Adw.ActionRow refresh_home_check_row {
+            title: "Separate /home Feasibility Check";
+            subtitle: "Select Root partition and target space to verify /home data size and free space.";
+            visible: false;
+          }
+
+          Adw.ComboRow refresh_home_target_row {
+            title: "Target Space for New /home Partition";
+            use-subtitle: true;
+            visible: false;
+          }
+
+          Adw.SpinRow refresh_home_size_row {
+            title: "New /home Partition Size (GiB)";
+            visible: false;
+          }
+        }
+
+        Box manual_box {
+          orientation: vertical;
+          spacing: 14;
+          visible: false;
+
+          Adw.PreferencesGroup {
+            title: "Interactive Partition Editor";
+
+            Adw.ComboRow manual_disk_row {
+              title: "Disk Device";
+              use-subtitle: true;
+            }
+
+            Adw.ActionRow manual_disk_meta_row {
+              title: "Disk Layout";
+              subtitle: "Inspect partitions or select unallocated space below.";
+            }
+          }
+
+          DrawingArea manual_partition_bar {
+            height-request: 50;
+            hexpand: true;
+            tooltip-text: "Click a segment to select it, or drag a partition edge to resize";
+
+            accessibility {
+              label: "Visual Interactive Disk Partition Layout";
+            }
+          }
+
+          Label manual_bar_hint {
+            label: "Tip: Click a partition or drag its border handles to resize into adjacent free space.";
+            xalign: 0;
+            wrap: true;
+            styles ["caption", "dim-label"]
+          }
+
+          Box {
+            orientation: horizontal;
+            spacing: 8;
+
+            Button new_table_btn {
+              label: "New Partition Table";
+              tooltip-text: "Create a clean GPT or MBR partition table on the selected disk";
+            }
+
+            Button create_btn {
+              label: "Create";
+              sensitive: false;
+              styles ["suggested-action"]
+            }
+
+            Button edit_btn {
+              label: "Edit";
+              sensitive: false;
+            }
+
+            Button resize_btn {
+              label: "Resize";
+              sensitive: false;
+            }
+
+            Button delete_btn {
+              label: "Delete";
+              sensitive: false;
+              styles ["destructive-action"]
+            }
+
+            Box {
+              hexpand: true;
+            }
+
+            Button revert_btn {
+              label: "Revert Changes";
+              sensitive: false;
+            }
+          }
+
+          ListBox partitions_list {
+            selection-mode: single;
+            styles ["boxed-list"]
+
+            accessibility {
+              label: "Partitions and Free Space";
+            }
+          }
+
+          Adw.PreferencesGroup {
+            Adw.ActionRow manual_check_row {
+              title: "Mountpoint Readiness";
+              subtitle: "Assign / (and /boot/efi on UEFI) before continuing.";
+            }
+          }
+
+          Adw.PreferencesGroup pending_ops_group {
+            title: "Pending Operations";
+            visible: false;
+          }
+        }
+      };
+    }
+    };
+  };
+}
