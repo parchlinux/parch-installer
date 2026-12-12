@@ -12,7 +12,7 @@ license = "AGPL-3.0-or-later"
 color-eyre = "0.6"
 eyre = "0.6"
 fluent = "0.17"
-gio = "0.20"
+gio = "0.22"
 glib = "0.20"
 gtk4 = { version = "0.9", features = ["v4_14"] }
 jiff = "1"
