@@ -4,7 +4,7 @@ pkgrel=14
 pkgdesc="Native Rust GTK4/libadwaita system installer for Parch Linux"
 arch=('x86_64')
 url="https://parchlinux.com"
-license=('GPL-3.0-or-later')
+license=('AGPL-3.0-or-later')
 depends=(
   'gtk4'
   'libadwaita'
@@ -39,20 +39,17 @@ backup=('etc/parch-installer/config.toml')
 
 prepare() {
   cd "$startdir"
-  export CARGO_HOME="${CARGO_HOME:-$srcdir/cargo}"
   cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
 }
 
 build() {
   cd "$startdir"
-  export CARGO_HOME="${CARGO_HOME:-$srcdir/cargo}"
-  cargo build --frozen --release --bins
+  cargo build --frozen --release --bins --workspace
 }
 
 check() {
   cd "$startdir"
-  export CARGO_HOME="${CARGO_HOME:-$srcdir/cargo}"
-  cargo test --frozen
+  cargo test --frozen --workspace
 }
 
 package() {
@@ -60,8 +57,8 @@ package() {
   install -Dm755 target/release/parch-installer "$pkgdir/usr/bin/parch-installer"
   install -Dm755 target/release/parch-worker "$pkgdir/usr/bin/parch-worker"
 
-  install -Dm644 data/defaults.toml "$pkgdir/usr/share/parch-installer/defaults.toml"
-  install -Dm644 resources/assets/parch-logo.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/org.parchlinux.Installer.svg"
+  install -Dm644 crates/core/data/defaults.toml "$pkgdir/usr/share/parch-installer/defaults.toml"
+  install -Dm644 crates/ui/resources/assets/parch-logo.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/org.parchlinux.Installer.svg"
   install -Dm644 data/org.parchlinux.Installer.desktop "$pkgdir/usr/share/applications/org.parchlinux.Installer.desktop"
   install -Dm644 data/org.parchlinux.Installer.policy "$pkgdir/usr/share/polkit-1/actions/org.parchlinux.Installer.policy"
 
