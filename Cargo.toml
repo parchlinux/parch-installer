@@ -1,0 +1,31 @@
+[package]
+name = "parch-installer"
+version = "0.1.0"
+edition = "2021"
+description = "Native GTK4/libadwaita system installer for Parch Linux"
+license = "GPL-3.0-or-later"
+default-run = "parch-installer"
+
+[lib]
+name = "parch_installer"
+path = "src/lib.rs"
+
+[[bin]]
+name = "parch-installer"
+path = "src/bin/parch-installer.rs"
+
+[[bin]]
+name = "parch-worker"
+path = "src/bin/parch-worker.rs"
+
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+glib = "0.20"
+gio = "0.20"
+gtk4 = { version = "0.9", features = ["v4_14"] }
+libadwaita = { version = "0.7", features = ["v1_6"] }
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"

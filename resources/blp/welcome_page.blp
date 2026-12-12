@@ -1,0 +1,97 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $ParchWelcomePage : Adw.Bin {
+  vexpand: true;
+  hexpand: true;
+
+  child: Gtk.ScrolledWindow {
+    vexpand: true;
+    hexpand: true;
+    hscrollbar-policy: never;
+
+    child: Box {
+    orientation: vertical;
+    margin-top: 24;
+    margin-bottom: 24;
+    margin-start: 24;
+    margin-end: 24;
+
+    Adw.Clamp {
+      maximum-size: 820;
+      tightening-threshold: 580;
+
+      child: Box {
+        orientation: vertical;
+        spacing: 20;
+
+        Box {
+          orientation: vertical;
+          spacing: 12;
+          halign: center;
+
+          Box {
+            halign: center;
+
+            Image logo_image {
+              pixel-size: 104;
+              accessible-role: img;
+            }
+          }
+
+          Label title_label {
+            wrap: true;
+            justify: center;
+            focusable: true;
+            styles ["page-title"]
+          }
+
+          Label subtitle_label {
+            wrap: true;
+            justify: center;
+            styles ["page-subtitle"]
+          }
+
+          Box {
+            orientation: horizontal;
+            spacing: 10;
+            halign: center;
+
+            LinkButton support_btn {
+              label: "Support Forum";
+            }
+
+            Button recheck_btn {
+              label: "Re-check System";
+              tooltip-text: "Re-scan network connectivity, disks, and hardware";
+              styles ["pill"]
+            }
+          }
+        }
+
+        Box specs_box {
+          orientation: horizontal;
+          spacing: 8;
+          halign: center;
+          homogeneous: false;
+        }
+
+        Adw.PreferencesGroup checks_group {
+          title: "System Readiness Checks";
+          description: "Hardware and environment checks evaluated before installation.";
+
+          Adw.ActionRow gpu_row {
+            title: "Graphics and Driver Plan";
+            subtitle: "Probing GPUs...";
+
+            [prefix]
+            Image {
+              icon-name: "video-display-symbolic";
+            }
+          }
+        }
+      };
+    }
+    };
+  };
+}

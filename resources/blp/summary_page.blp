@@ -1,0 +1,62 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $ParchSummaryPage : Adw.Bin {
+  vexpand: true;
+  hexpand: true;
+
+  child: Gtk.ScrolledWindow {
+    vexpand: true;
+    hexpand: true;
+    hscrollbar-policy: never;
+
+    child: Box {
+    orientation: vertical;
+    margin-top: 24;
+    margin-bottom: 24;
+    margin-start: 24;
+    margin-end: 24;
+
+    Adw.Clamp {
+      maximum-size: 820;
+      tightening-threshold: 580;
+
+      child: Box {
+        orientation: vertical;
+        spacing: 16;
+
+        Box {
+          orientation: vertical;
+          spacing: 6;
+          margin-bottom: 6;
+
+          Label title_label {
+            label: "Installation Summary";
+            xalign: 0;
+            wrap: true;
+            focusable: true;
+            styles ["page-title"]
+          }
+
+          Label subtitle_label {
+            xalign: 0;
+            wrap: true;
+            styles ["page-subtitle"]
+          }
+        }
+
+        Adw.Banner disk_warning_banner {
+          title: "Installing now will apply all planned disk operations listed below.";
+          revealed: true;
+          overflow: hidden;
+          styles ["rounded-banner"]
+        }
+
+        Adw.PreferencesGroup summary_group {
+          title: "Planned Configuration";
+        }
+      };
+    }
+    };
+  };
+}

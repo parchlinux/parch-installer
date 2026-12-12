@@ -1,0 +1,152 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $ParchInstallerWindow : Adw.ApplicationWindow {
+  default-width: 1040;
+  default-height: 660;
+  width-request: 680;
+  height-request: 460;
+
+  content: Adw.ToastOverlay toast_overlay {
+    child: Box {
+      orientation: vertical;
+
+      Adw.HeaderBar header_bar {
+        [start]
+        ToggleButton sidebar_toggle {
+          icon-name: "sidebar-show-symbolic";
+          active: true;
+          tooltip-text: "Toggle Steps Sidebar";
+
+          accessibility {
+            label: "Toggle Installation Steps Sidebar";
+          }
+        }
+      }
+
+      Adw.OverlaySplitView split_view {
+        sidebar-position: start;
+        min-sidebar-width: 260;
+        max-sidebar-width: 310;
+        show-sidebar: true;
+        vexpand: true;
+        hexpand: true;
+
+        sidebar: Box {
+          orientation: vertical;
+          margin-top: 12;
+          margin-bottom: 12;
+          margin-start: 10;
+          margin-end: 10;
+          spacing: 10;
+
+          Box {
+            orientation: horizontal;
+            spacing: 10;
+            styles ["sidebar-brand"]
+
+            Image sidebar_logo {
+              pixel-size: 28;
+            }
+
+            Box {
+              orientation: vertical;
+              valign: center;
+
+              Label sidebar_brand_label {
+                label: "Parch Linux";
+                xalign: 0;
+                wrap: true;
+                styles ["heading"]
+              }
+
+              Label sidebar_sub_label {
+                label: "System Installer";
+                xalign: 0;
+                styles ["caption", "dim-label"]
+              }
+            }
+          }
+
+          Label {
+            label: "Installation Steps";
+            xalign: 0;
+            margin-start: 6;
+            styles ["caption-heading"]
+          }
+
+          Gtk.ScrolledWindow {
+            vexpand: true;
+            hexpand: true;
+            hscrollbar-policy: never;
+            propagate-natural-height: false;
+
+            child: ListBox steps_list {
+              selection-mode: none;
+              vexpand: true;
+              styles ["navigation-sidebar"]
+
+              accessibility {
+                label: "Installation Progress Steps";
+              }
+            };
+          }
+
+          Box {
+            orientation: vertical;
+            spacing: 6;
+            margin-start: 2;
+            margin-end: 2;
+
+            Label dry_run_badge {
+              label: "Dry-Run Mode (Safe Preview)";
+              wrap: true;
+              xalign: 0;
+              hexpand: true;
+              visible: false;
+              styles ["mode-badge", "status-info"]
+            }
+          }
+        };
+
+        content: Box {
+          orientation: vertical;
+          vexpand: true;
+          hexpand: true;
+
+          Stack main_stack {
+            transition-type: slide_left_right;
+            transition-duration: 220;
+            vexpand: true;
+            hexpand: true;
+          }
+
+          ActionBar action_bar {
+            [start]
+            Button cancel_btn {
+              label: "_Cancel";
+              use-underline: true;
+
+              accessibility {
+                label: "Cancel installation and exit";
+              }
+            }
+
+            [end]
+            Button next_btn {
+              label: "_Next";
+              use-underline: true;
+              styles ["suggested-action"]
+            }
+
+            [end]
+            Button back_btn {
+              label: "_Back";
+              use-underline: true;
+            }
+          }
+        };
+      }
+    };
+  };
+}

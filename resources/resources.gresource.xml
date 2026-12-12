@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gresources>
+  <gresource prefix="/org/parchlinux/Installer">
+    <file preprocess="xml-stripblanks">ui/window.ui</file>
+    <file preprocess="xml-stripblanks">ui/welcome_page.ui</file>
+    <file preprocess="xml-stripblanks">ui/locale_page.ui</file>
+    <file preprocess="xml-stripblanks">ui/keyboard_page.ui</file>
+    <file preprocess="xml-stripblanks">ui/parch_settings_page.ui</file>
+    <file preprocess="xml-stripblanks">ui/partition_page.ui</file>
+    <file preprocess="xml-stripblanks">ui/users_page.ui</file>
+    <file preprocess="xml-stripblanks">ui/summary_page.ui</file>
+    <file preprocess="xml-stripblanks">ui/install_page.ui</file>
+    <file preprocess="xml-stripblanks">ui/finished_page.ui</file>
+    <file>style.css</file>
+    <file>assets/parch-logo.svg</file>
+  </gresource>
+</gresources>

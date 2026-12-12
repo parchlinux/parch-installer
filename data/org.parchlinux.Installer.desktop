@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Install Parch Linux
+Comment=Install Parch Linux onto your computer
+Exec=parch-installer
+Icon=org.parchlinux.Installer
+Terminal=false
+StartupNotify=true
+Categories=System;Settings;
+Keywords=install;parch;linux;system;

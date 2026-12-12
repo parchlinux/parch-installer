@@ -1,0 +1,180 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $ParchSettingsPage : Adw.Bin {
+  vexpand: true;
+  hexpand: true;
+
+  child: Gtk.ScrolledWindow {
+    vexpand: true;
+    hexpand: true;
+    hscrollbar-policy: never;
+
+    child: Box {
+    orientation: vertical;
+    margin-top: 24;
+    margin-bottom: 24;
+    margin-start: 24;
+    margin-end: 24;
+
+    Adw.Clamp {
+      maximum-size: 860;
+      tightening-threshold: 620;
+
+      child: Box {
+        orientation: vertical;
+        spacing: 16;
+
+        Box {
+          orientation: vertical;
+          spacing: 6;
+          margin-bottom: 8;
+
+          Label title_label {
+            label: "Parch System Options";
+            xalign: 0;
+            wrap: true;
+            focusable: true;
+            styles ["page-title"]
+          }
+
+          Label {
+            label: "Configure Online Mode, package updates, NVIDIA drivers, and hardware tuning.";
+            xalign: 0;
+            wrap: true;
+            styles ["page-subtitle"]
+          }
+        }
+
+        Adw.PreferencesGroup {
+          title: "Online Mode and Package Sources";
+          description: "Online Mode unlocks repository updates and online NVIDIA drivers when internet is available.";
+
+          Adw.SwitchRow online_mode_row {
+            title: "Online Mode";
+            subtitle: "Checking internet connectivity...";
+          }
+
+          Adw.SwitchRow get_latest_row {
+            title: "Get latest packages from repositories";
+            subtitle: "Keep unchanged packages from the live image and fetch only newer versions online.";
+          }
+
+          Adw.ActionRow nvidia_status_row {
+            title: "NVIDIA Driver Strategy";
+            subtitle: "Evaluating graphics hardware...";
+
+            [prefix]
+            Image {
+              icon-name: "video-display-symbolic";
+            }
+          }
+        }
+
+        Adw.PreferencesGroup bootloader_group {
+          title: "Bootloader";
+          description: "rEFInd is the default bootloader on UEFI systems; GRUB is also available (automatic on Legacy BIOS).";
+          visible: false;
+
+          Adw.ComboRow bootloader_row {
+            title: "Bootloader Backend";
+          }
+        }
+
+        Adw.PreferencesGroup migration_group {
+          title: "Migration Assistant";
+          description: "Windows and Linux installations already on this computer are detected automatically. On the Users step you can pick an account and choose which files (documents, downloads, pictures, music, videos, and browser bookmarks) to import.";
+
+          Adw.SwitchRow migration_row {
+            title: "Import Files From Existing OS";
+            subtitle: "Turn off to install Parch Linux without importing existing files.";
+          }
+
+          Adw.ActionRow migration_detected_row {
+            title: "Detected Existing Systems";
+            subtitle: "Scanning storage devices...";
+
+            [prefix]
+            Image {
+              icon-name: "user-home-symbolic";
+            }
+          }
+        }
+
+        Adw.PreferencesGroup {
+          title: "Hardware Clock";
+          description: "Windows stores the hardware clock in local time, while Parch Linux uses UTC. Automatic keeps both systems' clocks correct on dual-boot machines.";
+
+          Adw.ActionRow rtc_auto_row {
+            title: "Automatic";
+            subtitle: "Evaluating installed operating systems...";
+            activatable: true;
+
+            [prefix]
+            CheckButton rtc_auto_btn {
+              valign: center;
+            }
+          }
+
+          Adw.ActionRow rtc_local_row {
+            title: "Local time (Windows style)";
+            activatable: true;
+
+            [prefix]
+            CheckButton rtc_local_btn {
+              valign: center;
+              group: rtc_auto_btn;
+            }
+          }
+
+          Adw.ActionRow rtc_utc_row {
+            title: "UTC";
+            subtitle: "Standard Linux hardware clock";
+            activatable: true;
+
+            [prefix]
+            CheckButton rtc_utc_btn {
+              valign: center;
+              group: rtc_auto_btn;
+            }
+          }
+        }
+
+        Adw.PreferencesGroup {
+          title: "General and Performance";
+
+          Adw.SwitchRow hidpi_row {
+            title: "HiDPI Autoscale";
+            subtitle: "Enable automatic scaling environment hints on high-DPI displays.";
+          }
+
+          Adw.SwitchRow zram_row {
+            title: "Enable ZRAM Swap";
+            subtitle: "Compressed in-memory swap via zram-generator.";
+          }
+        }
+
+        Adw.PreferencesGroup battery_group {
+          title: "Battery Longevity Guard";
+          description: "Caps maximum battery charge percentage on supported laptop firmware.";
+
+          Adw.SwitchRow battery_switch {
+            title: "Limit Maximum Charge Threshold";
+          }
+
+          Adw.SpinRow battery_limit_row {
+            title: "Charge Limit (%)";
+            sensitive: false;
+            adjustment: Adjustment {
+              value: 80;
+              lower: 50;
+              upper: 100;
+              step-increment: 5;
+            };
+          }
+        }
+      };
+    }
+    };
+  };
+}

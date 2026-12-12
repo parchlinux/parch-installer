@@ -1,0 +1,41 @@
+using Gtk 4.0;
+using Adw 1;
+
+template $ParchFinishedPage : Adw.Bin {
+  vexpand: true;
+  hexpand: true;
+
+  child: Adw.StatusPage status_page {
+    icon-name: "emblem-ok-symbolic";
+
+    child: Box {
+      orientation: horizontal;
+      spacing: 12;
+      halign: center;
+
+      Button save_log_btn {
+        label: "Save Error Log to Desktop and Copy";
+        visible: false;
+        styles ["pill"]
+      }
+
+      Button support_btn {
+        label: "Open Support Forum";
+        visible: false;
+        styles ["pill"]
+      }
+
+      Button close_btn {
+        label: "_Close";
+        use-underline: true;
+        styles ["pill"]
+      }
+
+      Button reboot_btn {
+        label: "_Restart System";
+        use-underline: true;
+        styles ["suggested-action", "pill"]
+      }
+    };
+  };
+}
