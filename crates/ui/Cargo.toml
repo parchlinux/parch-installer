@@ -1,0 +1,23 @@
+[package]
+name = "parch-installer-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+fluent.workspace = true
+gio.workspace = true
+glib.workspace = true
+gtk4.workspace = true
+jiff.workspace = true
+libadwaita.workspace = true
+nix.workspace = true
+parch-installer-core = { path = "../core" }
+parch-installer-utils = { path = "../utils" }
+serde_json.workspace = true
+toml.workspace = true
+tracing.workspace = true
+unic-langid.workspace = true
+
+[lints]
+workspace = true
