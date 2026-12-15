@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use crate::{configure_combo_row, SharedState};
 use parch_installer_core::config::{get_bool, get_f64, get_str, get_str_list, get_u64};
-use parch_installer_core::model::{BootloaderBackend, NvidiaSupport, RtcMode};
+use parch_installer_core::model::{BootloaderBackend, GrubMode, NvidiaSupport, RtcMode};
 
 mod imp {
     use super::*;
@@ -17,6 +17,10 @@ mod imp {
     pub struct ParchSettingsPage {
         #[template_child]
         pub title_label: TemplateChild<gtk4::Label>,
+        #[template_child]
+        pub subtitle_label: TemplateChild<gtk4::Label>,
+        #[template_child]
+        pub online_group: TemplateChild<adw::PreferencesGroup>,
         #[template_child]
         pub online_mode_row: TemplateChild<adw::SwitchRow>,
         #[template_child]
@@ -28,11 +32,15 @@ mod imp {
         #[template_child]
         pub bootloader_row: TemplateChild<adw::ComboRow>,
         #[template_child]
+        pub grub_mode_row: TemplateChild<adw::ComboRow>,
+        #[template_child]
         pub migration_group: TemplateChild<adw::PreferencesGroup>,
         #[template_child]
         pub migration_row: TemplateChild<adw::SwitchRow>,
         #[template_child]
         pub migration_detected_row: TemplateChild<adw::ActionRow>,
+        #[template_child]
+        pub clock_group: TemplateChild<adw::PreferencesGroup>,
         #[template_child]
         pub rtc_auto_row: TemplateChild<adw::ActionRow>,
         #[template_child]
@@ -46,6 +54,8 @@ mod imp {
         #[template_child]
         pub rtc_utc_btn: TemplateChild<gtk4::CheckButton>,
         #[template_child]
+        pub general_group: TemplateChild<adw::PreferencesGroup>,
+        #[template_child]
         pub hidpi_row: TemplateChild<adw::SwitchRow>,
         #[template_child]
         pub zram_row: TemplateChild<adw::SwitchRow>,
@@ -56,6 +66,7 @@ mod imp {
         #[template_child]
         pub battery_limit_row: TemplateChild<adw::SpinRow>,
 
+        pub bootloader_choices: RefCell<Vec<BootloaderBackend>>,
         pub syncing_ui: Cell<bool>,
     }
 
@@ -88,8 +99,7 @@ impl ParchSettingsPage {
         let obj: Self = glib::Object::new();
         let imp = obj.imp();
         let on_online_cb = Rc::new(on_online_changed);
-        let bootloader_choices: Rc<RefCell<Vec<BootloaderBackend>>> =
-            Rc::new(RefCell::new(vec![BootloaderBackend::Grub]));
+        *imp.bootloader_choices.borrow_mut() = vec![BootloaderBackend::Grub];
 
         {
             let mut st = state.borrow_mut();
@@ -119,44 +129,44 @@ impl ParchSettingsPage {
                 _ => BootloaderBackend::Grub,
             };
             st.request.parch.bootloader = bl_default;
+            let gm_default = match get_str(&cfg, "bootloader", "grub_mode", "auto") {
+                "uefi" => GrubMode::Uefi,
+                "bios" => GrubMode::Bios,
+                _ if st.probe.is_uefi => GrubMode::Uefi,
+                _ => GrubMode::Bios,
+            };
+            st.request.parch.grub_mode = gm_default;
 
             // Bootloader selector
             let exp_enabled = get_bool(&cfg, "bootloader", "experimental_enabled", true);
             let allow_sel = get_bool(&cfg, "bootloader", "allow_user_selection", true);
             let allowed = get_str_list(&cfg, "bootloader", "allowed_backends");
+            let mut backend_selector_visible = false;
 
             if exp_enabled && allow_sel {
                 let mut opts = Vec::new();
-                let mut labels = Vec::new();
                 for item in allowed {
                     match item.as_str() {
                         "refind" if st.probe.is_uefi => {
                             opts.push(BootloaderBackend::Refind);
-                            labels.push("rEFInd (Default - UEFI Multi-Boot)");
                         }
                         "grub" => {
                             opts.push(BootloaderBackend::Grub);
-                            if st.probe.is_uefi {
-                                labels.push("GRUB (UEFI & BIOS, dual-boot os-prober)");
-                            } else {
-                                labels.push("GRUB (Legacy BIOS Default - rEFInd requires UEFI)");
-                            }
                         }
                         _ => {}
                     }
                 }
                 if !opts.is_empty() {
-                    let ref_lbls: Vec<&str> = labels.to_vec();
                     configure_combo_row(&imp.bootloader_row, false);
-                    imp.bootloader_row
-                        .set_model(Some(&gtk4::StringList::new(&ref_lbls)));
-                    if let Some(pos) = opts.iter().position(|b| *b == st.request.parch.bootloader) {
-                        imp.bootloader_row.set_selected(pos as u32);
-                    }
-                    *bootloader_choices.borrow_mut() = opts;
-                    imp.bootloader_group.set_visible(true);
+                    *imp.bootloader_choices.borrow_mut() = opts;
+                    backend_selector_visible = true;
                 }
             }
+            imp.bootloader_row.set_visible(backend_selector_visible);
+            configure_combo_row(&imp.grub_mode_row, false);
+            imp.bootloader_group.set_visible(
+                backend_selector_visible || st.request.parch.bootloader == BootloaderBackend::Grub,
+            );
 
             let allow_mig = get_bool(&cfg, "parch", "allow_migration", true);
             imp.migration_group.set_visible(allow_mig);
@@ -179,17 +189,8 @@ impl ParchSettingsPage {
             imp.hidpi_row.set_active(st.request.parch.hidpi_autoscale);
             imp.zram_row.set_active(st.request.parch.enable_zram);
 
-            let zram_frac = get_f64(&cfg, "parch", "zram_fraction", 0.5);
-            let ram_gib = st.probe.total_ram_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
-            let zram_gib = (ram_gib * zram_frac).min(8.0);
-            imp.zram_row.set_subtitle(&format!(
-                "Compressed in-memory swap via zram-generator (~{zram_gib:.1} GiB allocated)."
-            ));
-
             imp.battery_group.set_sensitive(st.probe.has_battery);
             if !st.probe.has_battery {
-                imp.battery_group
-                    .set_description(Some("No laptop battery detected on this machine."));
                 st.request.parch.battery_guard = false;
             }
             imp.battery_switch
@@ -200,7 +201,7 @@ impl ParchSettingsPage {
                 .set_sensitive(st.request.parch.battery_guard);
         }
 
-        obj.refresh_from_shared(&state);
+        obj.apply_translations(&state);
 
         // Signals
         {
@@ -234,13 +235,42 @@ impl ParchSettingsPage {
         }
 
         {
+            let obj_c = obj.clone();
             let st_c = Rc::clone(&state);
-            let bl_c = Rc::clone(&bootloader_choices);
+            let gm_row = imp.grub_mode_row.clone();
             imp.bootloader_row.connect_selected_notify(move |r| {
-                let idx = r.selected() as usize;
-                if let Some(&b) = bl_c.borrow().get(idx) {
-                    st_c.borrow_mut().request.parch.bootloader = b;
+                if obj_c.imp().syncing_ui.get() {
+                    return;
                 }
+                let idx = r.selected() as usize;
+                if let Some(&b) = obj_c.imp().bootloader_choices.borrow().get(idx) {
+                    let mut st = st_c.borrow_mut();
+                    st.request.parch.bootloader = b;
+                    Self::update_grub_mode_ui(
+                        &gm_row,
+                        b,
+                        st.request.parch.grub_mode,
+                        st.probe.is_uefi,
+                    );
+                }
+            });
+        }
+
+        {
+            let obj_c = obj.clone();
+            let st_c = Rc::clone(&state);
+            imp.grub_mode_row.connect_selected_notify(move |r| {
+                if obj_c.imp().syncing_ui.get() {
+                    return;
+                }
+                let mode = if r.selected() == 1 {
+                    GrubMode::Bios
+                } else {
+                    GrubMode::Uefi
+                };
+                let mut st = st_c.borrow_mut();
+                st.request.parch.grub_mode = mode;
+                Self::update_grub_mode_ui(r, st.request.parch.bootloader, mode, st.probe.is_uefi);
             });
         }
 
@@ -304,6 +334,116 @@ impl ParchSettingsPage {
         }
 
         obj
+    }
+
+    pub fn apply_translations(&self, state: &SharedState) {
+        let imp = self.imp();
+        imp.title_label.set_text(&crate::tr("settings-page-title"));
+        imp.subtitle_label
+            .set_text(&crate::tr("settings-page-subtitle"));
+        imp.online_group
+            .set_title(&crate::tr("settings-online-group"));
+        imp.online_group
+            .set_description(Some(&crate::tr("settings-online-desc")));
+        imp.online_mode_row
+            .set_title(&crate::tr("settings-online-title"));
+        imp.get_latest_row
+            .set_title(&crate::tr("settings-latest-title"));
+        imp.get_latest_row
+            .set_subtitle(&crate::tr("settings-latest-desc"));
+        imp.nvidia_status_row
+            .set_title(&crate::tr("settings-nvidia-title"));
+        imp.bootloader_group
+            .set_title(&crate::tr("settings-bl-group"));
+        imp.bootloader_group
+            .set_description(Some(&crate::tr("settings-bl-desc")));
+        imp.bootloader_row
+            .set_title(&crate::tr("settings-bl-backend"));
+        imp.grub_mode_row
+            .set_title(&crate::tr("settings-grub-mode"));
+        imp.migration_group
+            .set_title(&crate::tr("settings-mig-group"));
+        imp.migration_group
+            .set_description(Some(&crate::tr("settings-mig-desc")));
+        imp.migration_row.set_title(&crate::tr("settings-mig-row"));
+        imp.migration_row
+            .set_subtitle(&crate::tr("settings-mig-row-sub"));
+        imp.migration_detected_row
+            .set_title(&crate::tr("settings-mig-detected"));
+        imp.clock_group
+            .set_title(&crate::tr("settings-clock-group"));
+        imp.clock_group
+            .set_description(Some(&crate::tr("settings-clock-desc")));
+        imp.rtc_auto_row.set_title(&crate::tr("settings-rtc-auto"));
+        imp.rtc_local_row
+            .set_title(&crate::tr("settings-rtc-local"));
+        imp.rtc_utc_row.set_title(&crate::tr("settings-rtc-utc"));
+        imp.rtc_utc_row
+            .set_subtitle(&crate::tr("settings-rtc-utc-sub"));
+        imp.general_group
+            .set_title(&crate::tr("settings-general-group"));
+        imp.hidpi_row.set_title(&crate::tr("settings-hidpi-title"));
+        imp.hidpi_row.set_subtitle(&crate::tr("settings-hidpi-sub"));
+        imp.zram_row.set_title(&crate::tr("settings-zram-title"));
+        imp.battery_group
+            .set_title(&crate::tr("settings-battery-group"));
+        imp.battery_switch
+            .set_title(&crate::tr("settings-battery-switch"));
+        imp.battery_limit_row
+            .set_title(&crate::tr("settings-battery-limit"));
+
+        let (bootloader, grub_mode, host_uefi, has_battery, zram_gib) = {
+            let st = state.borrow();
+            let zram_frac = get_f64(&st.cfg, "parch", "zram_fraction", 0.5);
+            let ram_gib = st.probe.total_ram_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+            (
+                st.request.parch.bootloader,
+                st.request.parch.grub_mode,
+                st.probe.is_uefi,
+                st.probe.has_battery,
+                (ram_gib * zram_frac).min(8.0),
+            )
+        };
+        imp.zram_row.set_subtitle(&crate::tr_args(
+            "settings-zram-sub",
+            &[("gib", &format!("{zram_gib:.1}"))],
+        ));
+        if has_battery {
+            imp.battery_group
+                .set_description(Some(&crate::tr("settings-battery-desc")));
+        } else {
+            imp.battery_group
+                .set_description(Some(&crate::tr("settings-battery-no-bat")));
+        }
+
+        imp.syncing_ui.set(true);
+        let opts = imp.bootloader_choices.borrow().clone();
+        if imp.bootloader_row.is_visible() && !opts.is_empty() {
+            let labels: Vec<String> = opts
+                .iter()
+                .map(|b| match b {
+                    BootloaderBackend::Refind => crate::tr("settings-bl-refind"),
+                    BootloaderBackend::Grub if host_uefi => crate::tr("settings-bl-grub-uefi"),
+                    BootloaderBackend::Grub => crate::tr("settings-bl-grub-bios"),
+                })
+                .collect();
+            let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+            imp.bootloader_row
+                .set_model(Some(&gtk4::StringList::new(&refs)));
+            if let Some(pos) = opts.iter().position(|b| *b == bootloader) {
+                imp.bootloader_row.set_selected(pos as u32);
+            }
+        }
+        let gm_uefi = crate::tr("settings-grub-uefi-opt");
+        let gm_bios = crate::tr("settings-grub-bios-opt");
+        imp.grub_mode_row
+            .set_model(Some(&gtk4::StringList::new(&[&gm_uefi, &gm_bios])));
+        imp.grub_mode_row
+            .set_selected(if grub_mode == GrubMode::Bios { 1 } else { 0 });
+        imp.syncing_ui.set(false);
+
+        Self::update_grub_mode_ui(&imp.grub_mode_row, bootloader, grub_mode, host_uefi);
+        self.refresh_from_shared(state);
     }
 
     pub fn focus_target(&self) -> gtk4::Widget {
@@ -416,10 +556,10 @@ impl ParchSettingsPage {
         if imp.online_mode_row.is_active() != online {
             imp.online_mode_row.set_active(online);
         }
-        imp.online_mode_row.set_subtitle(if internet_ok {
-            "Internet connected. Enable to fetch repository updates and nvidia-open."
+        imp.online_mode_row.set_subtitle(&if internet_ok {
+            crate::tr("settings-online-ok")
         } else {
-            "Unavailable offline — installing directly from the live image filesystem."
+            crate::tr("settings-online-off")
         });
 
         imp.get_latest_row.set_sensitive(online);
@@ -432,27 +572,42 @@ impl ParchSettingsPage {
         imp.migration_detected_row.set_subtitle(mig_summary);
         imp.migration_detected_row
             .set_sensitive(imp.migration_row.is_active());
-        imp.rtc_auto_row.set_subtitle(if windows_detected {
-            "Windows detected — will set hardware clock to Local time."
+        imp.rtc_auto_row.set_subtitle(&if windows_detected {
+            crate::tr("settings-rtc-auto-win")
         } else {
-            "No Windows detected — will set hardware clock to UTC."
+            crate::tr("settings-rtc-auto-utc")
         });
 
         let nv_text = match nvidia_support {
-            NvidiaSupport::None => "No NVIDIA GPU detected — standard open-source stack.",
-            NvidiaSupport::LegacyDropped => {
-                "Pre-Turing legacy NVIDIA GPU detected — using kernel nouveau (no extra driver)."
-            }
+            NvidiaSupport::None => crate::tr("settings-nvidia-none"),
+            NvidiaSupport::LegacyDropped => crate::tr("settings-nvidia-legacy"),
             NvidiaSupport::SupportedOpen => {
                 if nv_policy == "nouveau" || nv_policy == "none" {
-                    "Configured by system policy to use nouveau."
+                    crate::tr("settings-nvidia-policy")
                 } else if online {
-                    "Turing+ GPU + Online Mode: nvidia-open + PRIME/power services will be installed."
+                    crate::tr("settings-nvidia-online")
                 } else {
-                    "Turing+ GPU without Online Mode: using in-kernel nouveau driver."
+                    crate::tr("settings-nvidia-offline")
                 }
             }
         };
-        imp.nvidia_status_row.set_subtitle(nv_text);
+        imp.nvidia_status_row.set_subtitle(&nv_text);
+    }
+
+    fn update_grub_mode_ui(
+        row: &adw::ComboRow,
+        bootloader: BootloaderBackend,
+        grub_mode: GrubMode,
+        host_uefi: bool,
+    ) {
+        row.set_visible(bootloader == BootloaderBackend::Grub);
+        let subtitle = if grub_mode == GrubMode::Uefi && !host_uefi {
+            crate::tr("settings-grub-desc-cross-uefi")
+        } else if grub_mode == GrubMode::Bios && host_uefi {
+            crate::tr("settings-grub-desc-cross-bios")
+        } else {
+            crate::tr("settings-grub-desc-default")
+        };
+        row.set_subtitle(&subtitle);
     }
 }

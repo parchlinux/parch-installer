@@ -12,7 +12,7 @@ use parch_installer_core::disk::{prepare_storage, render_fstab, MountContext};
 use parch_installer_core::engine::execute_install;
 use parch_installer_core::model::{
     is_extended_part_type, is_mbr_table, AlongsideConfig, BootloaderBackend, DiskInfo,
-    FilesystemType, InstallRequest, ManualPartitionConfig, NvidiaSupport, PartitionInfo,
+    FilesystemType, GrubMode, InstallRequest, ManualPartitionConfig, NvidiaSupport, PartitionInfo,
     PartitionMode, PartitionOpKind, PartitionOperation, RefreshHomeMigration, StoragePlan,
     SwapMode, SystemProbe, WorkerEvent,
 };
@@ -398,7 +398,7 @@ fn test_gui_templates_and_dry_run_ipc() {
     use std::rc::Rc;
     use std::time::Duration;
 
-    register_resources();
+    let _ = register_resources();
     let app = adw::Application::builder()
         .application_id("org.parchlinux.InstallerTest")
         .build();
@@ -1128,7 +1128,7 @@ fn mbr_extended_and_logical_partition_operations_dry_run() {
     assert!(is_extended_part_type("0x85"));
     assert!(!is_extended_part_type("0x83"));
 
-    let cfg: toml::Value = toml::from_str("").unwrap();
+    let cfg: toml::Value = toml::from_str("").expect("test operation failed");
     let probe = SystemProbe {
         is_uefi: true,
         disks: vec![DiskInfo {
@@ -1274,10 +1274,13 @@ fn mbr_extended_and_logical_partition_operations_dry_run() {
     let logs = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let logs_c = std::sync::Arc::clone(&logs);
     let mut ctx = MountContext::new(PathBuf::from("/mnt/dry-mbr-ext"), true, move |l| {
-        logs_c.lock().unwrap().push(l.to_string());
+        logs_c
+            .lock()
+            .expect("test operation failed")
+            .push(l.to_string());
     });
-    let _prep = prepare_storage(&req, &probe, &cfg, &mut ctx).unwrap();
-    let log = logs.lock().unwrap().join("\n");
+    let _prep = prepare_storage(&req, &probe, &cfg, &mut ctx).expect("test operation failed");
+    let log = logs.lock().expect("test operation failed").join("\n");
 
     assert!(
         log.contains("parted -s -f /dev/sda rm 1"),
@@ -1308,4 +1311,63 @@ fn mbr_extended_and_logical_partition_operations_dry_run() {
         log.contains("mkfs.btrfs -f -L ParchLinux /dev/sda6"),
         "expected mkfs.btrfs on /dev/sda6: {log}"
     );
+}
+
+#[test]
+fn grub_mode_controls_erase_disk_efi_vs_legacy_layout() {
+    let cfg = load_config(None).expect("test operation failed");
+    let disk = DiskInfo {
+        path: "/dev/vda".into(),
+        name: "vda".into(),
+        size_bytes: 64 * 1024 * 1024 * 1024,
+        ..Default::default()
+    };
+
+    // Host UEFI + GRUB Bios => no EFI partition created
+    let probe_uefi = SystemProbe {
+        is_uefi: true,
+        disks: vec![disk.clone()],
+        ..Default::default()
+    };
+    let mut req_bios = InstallRequest {
+        storage: StoragePlan {
+            mode: PartitionMode::Erase,
+            target_disk: "/dev/vda".into(),
+            filesystem: FilesystemType::Btrfs,
+            swap_mode: SwapMode::None,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    req_bios.parch.bootloader = BootloaderBackend::Grub;
+    req_bios.parch.grub_mode = GrubMode::Bios;
+    let mut ctx_bios = MountContext::new(PathBuf::from("/mnt/dry-grub-erase-bios"), true, |_| {});
+    let prep_bios = prepare_storage(&req_bios, &probe_uefi, &cfg, &mut ctx_bios)
+        .expect("test operation failed");
+    assert!(prep_bios.efi_partition.is_empty());
+    assert_eq!(prep_bios.root_partition, "/dev/vda1");
+
+    // Host Legacy BIOS + GRUB Uefi => GPT EFI partition created
+    let probe_bios = SystemProbe {
+        is_uefi: false,
+        disks: vec![disk],
+        ..Default::default()
+    };
+    let mut req_uefi = InstallRequest {
+        storage: StoragePlan {
+            mode: PartitionMode::Erase,
+            target_disk: "/dev/vda".into(),
+            filesystem: FilesystemType::Btrfs,
+            swap_mode: SwapMode::None,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    req_uefi.parch.bootloader = BootloaderBackend::Grub;
+    req_uefi.parch.grub_mode = GrubMode::Uefi;
+    let mut ctx_uefi = MountContext::new(PathBuf::from("/mnt/dry-grub-erase-uefi"), true, |_| {});
+    let prep_uefi = prepare_storage(&req_uefi, &probe_bios, &cfg, &mut ctx_uefi)
+        .expect("test operation failed");
+    assert_eq!(prep_uefi.efi_partition, "/dev/vda1");
+    assert_eq!(prep_uefi.root_partition, "/dev/vda2");
 }

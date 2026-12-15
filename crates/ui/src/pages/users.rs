@@ -5,7 +5,7 @@ use libadwaita::subclass::prelude::*;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use crate::{configure_combo_row, format_gib, SharedState};
+use crate::{configure_combo_row, format_gib, tr, tr_args, SharedState};
 use parch_installer_core::disk::parent_disk_path;
 use parch_installer_core::model::{
     MigrationCandidate, MigrationItem, PartitionMode, PartitionOpKind,
@@ -64,9 +64,9 @@ pub fn validate_hostname(host: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn password_strength(pw: &str) -> (f64, &'static str) {
+fn password_strength(pw: &str) -> (f64, String) {
     if pw.is_empty() {
-        return (0.0, "Enter a password");
+        return (0.0, tr("users-pw-empty"));
     }
     let mut score = 0;
     if pw.len() >= 8 {
@@ -85,11 +85,38 @@ fn password_strength(pw: &str) -> (f64, &'static str) {
         score += 1;
     }
     match score {
-        0 | 1 => (1.0, "Weak"),
-        2 => (2.0, "Fair"),
-        3 => (3.0, "Good"),
-        _ => (4.0, "Strong"),
+        0 | 1 => (1.0, tr("users-pw-weak")),
+        2 => (2.0, tr("users-pw-fair")),
+        3 => (3.0, tr("users-pw-good")),
+        _ => (4.0, tr("users-pw-strong")),
     }
+}
+
+fn translate_validation_msg(msg: &str) -> String {
+    match msg {
+        "Username cannot be empty." => tr("err-user-empty"),
+        "That username is reserved by the system." => tr("err-user-reserved"),
+        "Username must start with a lowercase letter or '_'." => tr("err-user-start"),
+        "Username may only contain lowercase letters, digits, '-' or '_'." => tr("err-user-chars"),
+        "Hostname must be between 1 and 63 characters." => tr("err-host-len"),
+        "Hostname must start and end with alphanumeric characters and only use '-'." => {
+            tr("err-host-chars")
+        }
+        other => other.to_string(),
+    }
+}
+
+fn migration_item_label(item: MigrationItem) -> String {
+    let key = match item {
+        MigrationItem::Documents => "mig-item-documents",
+        MigrationItem::Downloads => "mig-item-downloads",
+        MigrationItem::Pictures => "mig-item-pictures",
+        MigrationItem::Music => "mig-item-music",
+        MigrationItem::Videos => "mig-item-videos",
+        MigrationItem::Desktop => "mig-item-desktop",
+        MigrationItem::Bookmarks => "mig-item-bookmarks",
+    };
+    tr(key)
 }
 
 mod imp {
@@ -100,6 +127,10 @@ mod imp {
     pub struct UsersPage {
         #[template_child]
         pub title_label: TemplateChild<gtk4::Label>,
+        #[template_child]
+        pub subtitle_label: TemplateChild<gtk4::Label>,
+        #[template_child]
+        pub account_group: TemplateChild<adw::PreferencesGroup>,
         #[template_child]
         pub full_name_row: TemplateChild<adw::EntryRow>,
         #[template_child]
@@ -131,6 +162,7 @@ mod imp {
 
         pub candidates: RefCell<Vec<MigrationCandidate>>,
         pub item_switches: RefCell<Vec<(MigrationItem, adw::SwitchRow)>>,
+        pub has_scanned: std::cell::Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -165,14 +197,13 @@ impl UsersPage {
         imp.hostname_row
             .set_text(&state.borrow().request.user.hostname);
         configure_combo_row(&imp.cand_row, true);
-        imp.cand_row.set_model(Some(&gtk4::StringList::new(&[
-            "Click 'Scan Now' to inspect disks",
-        ])));
+        imp.cand_row
+            .set_model(Some(&gtk4::StringList::new(&[&tr("users-scan-initial")])));
 
         let mut switches = Vec::new();
         for item in MigrationItem::ALL {
             let sw = adw::SwitchRow::builder()
-                .title(item.label())
+                .title(migration_item_label(item))
                 .active(true)
                 .visible(false)
                 .build();
@@ -253,6 +284,53 @@ impl UsersPage {
         obj
     }
 
+    pub fn apply_translations(&self, state: &SharedState) {
+        let imp = self.imp();
+        imp.title_label.set_text(&tr("users-page-title"));
+        imp.subtitle_label.set_text(&tr("users-page-subtitle"));
+        imp.account_group.set_title(&tr("users-account-group"));
+        imp.full_name_row.set_title(&tr("users-full-name"));
+        imp.username_row.set_title(&tr("users-username"));
+        imp.hostname_row.set_title(&tr("users-hostname"));
+        imp.pw_row.set_title(&tr("users-password"));
+        imp.pw_confirm_row.set_title(&tr("users-confirm-pw"));
+        imp.autologin_row.set_title(&tr("users-autologin"));
+        imp.caps_warning_label.set_text(&tr("users-caps-warn"));
+        imp.mig_group.set_title(&tr("users-mig-group"));
+        imp.mig_group.set_description(Some(&tr("users-mig-desc")));
+        imp.scan_row.set_title(&tr("users-scan-title"));
+        imp.scan_btn.set_label(&tr("users-scan-btn"));
+        imp.cand_row.set_title(&tr("users-cand-row"));
+
+        for (item, sw) in imp.item_switches.borrow().iter() {
+            sw.set_title(&migration_item_label(*item));
+        }
+
+        if imp.has_scanned.get() {
+            let cands = imp.candidates.borrow().clone();
+            let prev_sel = imp.cand_row.selected();
+            let status_msg = if cands.is_empty() {
+                tr("users-none-found")
+            } else {
+                tr_args("users-found-count", &[("count", &cands.len().to_string())])
+            };
+            imp.scan_row.set_subtitle(&status_msg);
+            self.set_candidates(cands, state);
+            if !imp.candidates.borrow().is_empty()
+                && (prev_sel as usize) <= imp.candidates.borrow().len()
+            {
+                imp.cand_row.set_selected(prev_sel);
+                self.on_candidate_selected(state);
+            }
+        } else {
+            imp.scan_row.set_subtitle(&tr("users-scan-sub"));
+            imp.cand_row
+                .set_model(Some(&gtk4::StringList::new(&[&tr("users-scan-initial")])));
+        }
+
+        self.sync_and_live_validate(state);
+    }
+
     pub fn focus_target(&self) -> gtk4::Widget {
         self.imp().full_name_row.clone().upcast()
     }
@@ -269,16 +347,16 @@ impl UsersPage {
 
     pub fn set_candidates(&self, found: Vec<MigrationCandidate>, state: &SharedState) {
         let imp = self.imp();
+        imp.has_scanned.set(true);
         *imp.candidates.borrow_mut() = found.clone();
         if found.is_empty() {
-            imp.cand_row.set_model(Some(&gtk4::StringList::new(&[
-                "No existing OS user accounts found",
-            ])));
+            imp.cand_row
+                .set_model(Some(&gtk4::StringList::new(&[&tr("users-none-found")])));
             for (_, sw) in imp.item_switches.borrow().iter() {
                 sw.set_visible(false);
             }
         } else {
-            let mut labels = vec!["(Do not import user data)".to_string()];
+            let mut labels = vec![tr("users-do-not-import")];
             for c in &found {
                 labels.push(format!(
                     "{}: {} ({}, {})",
@@ -352,6 +430,7 @@ impl UsersPage {
         let pw = imp.pw_row.text();
         let (level, strength_lbl) = password_strength(&pw);
         imp.pw_strength_bar.set_value(level);
+
         // Remove any existing level‑X class
         imp.pw_strength_bar.remove_css_class("pw-level-weak");
         imp.pw_strength_bar.remove_css_class("pw-level-fair");
@@ -367,6 +446,7 @@ impl UsersPage {
         }
         imp.pw_strength_label.set_text(&format!("Password strength: {strength_lbl}"));
 
+
         // Live field-level visual cues (.error)
         let uname = imp.username_row.text();
         let uname_trim = uname.trim();
@@ -375,7 +455,7 @@ impl UsersPage {
         if !uname_trim.is_empty() {
             if let Err(msg) = validate_posix_username(uname_trim) {
                 imp.username_row.add_css_class("error");
-                inline_err = Some(msg.to_string());
+                inline_err = Some(translate_validation_msg(msg));
             } else {
                 imp.username_row.remove_css_class("error");
             }
@@ -388,7 +468,7 @@ impl UsersPage {
             if let Err(msg) = validate_hostname(host_trim.trim()) {
                 imp.hostname_row.add_css_class("error");
                 if inline_err.is_none() {
-                    inline_err = Some(msg.to_string());
+                    inline_err = Some(translate_validation_msg(msg));
                 }
             } else {
                 imp.hostname_row.remove_css_class("error");
@@ -401,7 +481,7 @@ impl UsersPage {
         if !confirm.is_empty() && pw != confirm {
             imp.pw_confirm_row.add_css_class("error");
             if inline_err.is_none() {
-                inline_err = Some("Passwords do not match.".to_string());
+                inline_err = Some(tr("err-pw-mismatch"));
             }
         } else {
             imp.pw_confirm_row.remove_css_class("error");
@@ -421,13 +501,13 @@ impl UsersPage {
         let st = state.borrow();
         let user = &st.request.user;
 
-        validate_posix_username(&user.username).map_err(|e| e.to_string())?;
-        validate_hostname(&user.hostname).map_err(|e| e.to_string())?;
+        validate_posix_username(&user.username).map_err(translate_validation_msg)?;
+        validate_hostname(&user.hostname).map_err(translate_validation_msg)?;
         if user.password.len() < 4 {
-            return Err("Password must be at least 4 characters long.".to_string());
+            return Err(tr("err-pw-short"));
         }
         if user.password != imp.pw_confirm_row.text() {
-            return Err("Passwords do not match.".to_string());
+            return Err(tr("err-pw-mismatch"));
         }
 
         if st.request.parch.enable_migration && !st.request.parch.migration_items.is_empty() {
@@ -455,10 +535,7 @@ impl UsersPage {
                     PartitionMode::Alongside => false,
                 };
                 if wiped {
-                    return Err(format!(
-                        "Cannot migrate files from {} because the selected partitioning plan erases or formats it. Select '(Do not import user data)' or choose Dual-Boot/keep that partition.",
-                        cand.partition
-                    ));
+                    return Err(tr_args("err-mig-wiped", &[("part", &cand.partition)]));
                 }
             }
         }

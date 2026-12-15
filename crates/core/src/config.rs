@@ -330,6 +330,12 @@ pub fn validate_config(config_dir: Option<&Path>) -> Result<Vec<String>> {
     if !matches!(backend, "grub" | "refind") {
         bail!("Unsupported [bootloader].backend '{backend}' (expected 'grub' or 'refind')");
     }
+    let grub_mode = get_str(&cfg, "bootloader", "grub_mode", "auto");
+    if !matches!(grub_mode, "auto" | "uefi" | "bios") {
+        bail!(
+            "Unsupported [bootloader].grub_mode '{grub_mode}' (expected 'auto', 'uefi', or 'bios')"
+        );
+    }
     notes.push(format!(
         "Config valid ({}): {} step(s), bootloader={backend}",
         resolve_distro_branding(&cfg).distro_label,

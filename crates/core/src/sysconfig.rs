@@ -85,17 +85,32 @@ pub fn chroot_run_with_retry(
 pub fn ensure_target_pacman_keyring(ctx: &MountContext) -> Result<()> {
     let gnupg_dir = ctx.target_root.join("etc/pacman.d/gnupg");
     let pubring = gnupg_dir.join("pubring.gpg");
+    let trustdb = gnupg_dir.join("trustdb.gpg");
     if ctx.dry_run {
         ctx.log("[dry-run] Would ensure target pacman keyring is initialized (pacman-key --init && pacman-key --populate)");
         return Ok(());
     }
-    if pubring.is_file() {
+    let already_initialized =
+        pubring.metadata().is_ok_and(|m| m.is_file() && m.len() > 0) && trustdb.is_file();
+    if already_initialized {
         return Ok(());
     }
     fs::create_dir_all(&gnupg_dir)?;
     ctx.log("Initializing target system pacman keyring...");
     chroot_run(ctx, &["pacman-key", "--init"], None, true)?;
     chroot_run(ctx, &["pacman-key", "--populate"], None, true)?;
+    let _ = chroot_run(
+        ctx,
+        &[
+            "gpgconf",
+            "--homedir",
+            "/etc/pacman.d/gnupg",
+            "--kill",
+            "all",
+        ],
+        None,
+        false,
+    );
     Ok(())
 }
 
@@ -252,6 +267,347 @@ fn remove_live_user_account(ctx: &MountContext, live_user: &str) {
     }
 }
 
+fn upsert_ini_section_keys(
+    existing: &str,
+    section_header: &str,
+    updates: &[(&str, Option<&str>)],
+) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut in_target = false;
+    let mut seen_target = false;
+    let mut written_keys: Vec<String> = Vec::new();
+
+    let flush_missing = |out: &mut Vec<String>, written: &mut Vec<String>| {
+        for (key, val_opt) in updates {
+            if let Some(val) = val_opt {
+                if !written.iter().any(|w| w.eq_ignore_ascii_case(key)) {
+                    out.push(format!("{key}={val}"));
+                    written.push((*key).to_string());
+                }
+            }
+        }
+    };
+
+    for line in existing.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            if in_target {
+                flush_missing(&mut out, &mut written_keys);
+            }
+            in_target = trimmed.eq_ignore_ascii_case(section_header);
+            if in_target {
+                seen_target = true;
+            }
+            out.push(line.to_string());
+            continue;
+        }
+
+        if in_target
+            && !trimmed.is_empty()
+            && !trimmed.starts_with('#')
+            && !trimmed.starts_with(';')
+        {
+            if let Some((raw_key, _)) = trimmed.split_once('=') {
+                let key_trim = raw_key.trim();
+                if let Some((upd_key, val_opt)) = updates
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(key_trim))
+                {
+                    if let Some(val) = val_opt {
+                        if !written_keys.iter().any(|w| w.eq_ignore_ascii_case(upd_key)) {
+                            out.push(format!("{upd_key}={val}"));
+                            written_keys.push((*upd_key).to_string());
+                        }
+                    }
+                    continue;
+                }
+            }
+        }
+
+        out.push(line.to_string());
+    }
+
+    if in_target {
+        flush_missing(&mut out, &mut written_keys);
+    } else if !seen_target && updates.iter().any(|(_, v)| v.is_some()) {
+        if let Some(last) = out.last() {
+            if !last.trim().is_empty() {
+                out.push(String::new());
+            }
+        }
+        out.push(section_header.to_string());
+        flush_missing(&mut out, &mut written_keys);
+    }
+
+    if out.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", out.join("\n"))
+    }
+}
+
+fn any_target_path_exists(ctx: &MountContext, rel_paths: &[&str]) -> bool {
+    rel_paths
+        .iter()
+        .any(|rel| ctx.target_root.join(rel.trim_start_matches('/')).exists())
+}
+
+fn configure_autologin_ini_dropin(
+    ctx: &MountContext,
+    dropin_rel: &str,
+    main_conf_rel: &str,
+    default_session: Option<&str>,
+    username: Option<&str>,
+) -> Result<()> {
+    let dropin_path = ctx.target_root.join(dropin_rel);
+    let main_path = ctx.target_root.join(main_conf_rel);
+
+    if let Some(uname) = username {
+        let existing = if !ctx.dry_run && dropin_path.is_file() {
+            fs::read_to_string(&dropin_path).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let content = if existing.is_empty() {
+            if let Some(sess) = default_session {
+                upsert_ini_section_keys(
+                    "",
+                    "[Autologin]",
+                    &[("User", Some(uname)), ("Session", Some(sess))],
+                )
+            } else {
+                upsert_ini_section_keys("", "[Autologin]", &[("User", Some(uname))])
+            }
+        } else {
+            upsert_ini_section_keys(&existing, "[Autologin]", &[("User", Some(uname))])
+        };
+        write_target_file(ctx, dropin_rel, &content, None)?;
+
+        if main_path.is_file() {
+            let main_existing = fs::read_to_string(&main_path).unwrap_or_default();
+            if main_existing
+                .lines()
+                .any(|l| l.trim().eq_ignore_ascii_case("[Autologin]"))
+            {
+                let updated = upsert_ini_section_keys(
+                    &main_existing,
+                    "[Autologin]",
+                    &[("User", Some(uname))],
+                );
+                write_target_file(ctx, main_conf_rel, &updated, None)?;
+            }
+        }
+    } else {
+        if dropin_path.is_file() {
+            let existing = fs::read_to_string(&dropin_path).unwrap_or_default();
+            let has_other_sections = existing.lines().any(|l| {
+                let t = l.trim();
+                t.starts_with('[') && t.ends_with(']') && !t.eq_ignore_ascii_case("[Autologin]")
+            });
+            if has_other_sections {
+                let cleaned = upsert_ini_section_keys(
+                    &existing,
+                    "[Autologin]",
+                    &[("User", None), ("Session", None), ("Relogin", None)],
+                );
+                write_target_file(ctx, dropin_rel, &cleaned, None)?;
+            } else {
+                remove_target_rel(dropin_rel, ctx);
+            }
+        } else {
+            remove_target_rel(dropin_rel, ctx);
+        }
+
+        if main_path.is_file() {
+            let main_existing = fs::read_to_string(&main_path).unwrap_or_default();
+            if main_existing
+                .lines()
+                .any(|l| l.trim().eq_ignore_ascii_case("[Autologin]"))
+            {
+                let cleaned = upsert_ini_section_keys(
+                    &main_existing,
+                    "[Autologin]",
+                    &[("User", None), ("Session", None), ("Relogin", None)],
+                );
+                write_target_file(ctx, main_conf_rel, &cleaned, None)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn configure_display_manager_autologin(
+    ctx: &MountContext,
+    user: &crate::model::UserConfig,
+) -> Result<()> {
+    let autologin_user =
+        (user.auto_login && !user.username.is_empty()).then_some(user.username.as_str());
+
+    let has_sddm = any_target_path_exists(
+        ctx,
+        &[
+            "usr/bin/sddm",
+            "usr/lib/systemd/system/sddm.service",
+            "etc/sddm.conf",
+            "etc/sddm.conf.d",
+        ],
+    );
+    let has_plasmalogin = any_target_path_exists(
+        ctx,
+        &[
+            "usr/bin/plasmalogin",
+            "usr/lib/systemd/system/plasmalogin.service",
+            "usr/lib/plasmalogin",
+            "etc/plasmalogin.conf",
+            "etc/plasmalogin.conf.d",
+        ],
+    );
+    let has_lightdm = any_target_path_exists(
+        ctx,
+        &[
+            "usr/bin/lightdm",
+            "usr/lib/systemd/system/lightdm.service",
+            "etc/lightdm/lightdm.conf",
+            "etc/lightdm",
+        ],
+    );
+    let has_gdm = any_target_path_exists(
+        ctx,
+        &[
+            "usr/bin/gdm",
+            "usr/lib/systemd/system/gdm.service",
+            "etc/gdm/custom.conf",
+            "etc/gdm",
+        ],
+    );
+
+    if ctx.dry_run && !has_sddm && !has_plasmalogin && !has_lightdm && !has_gdm {
+        ctx.log(&format!(
+            "[dry-run] Would configure display manager autologin (auto_login={})",
+            autologin_user.is_some()
+        ));
+        return Ok(());
+    }
+
+    if has_sddm {
+        configure_autologin_ini_dropin(
+            ctx,
+            "etc/sddm.conf.d/autologin.conf",
+            "etc/sddm.conf",
+            None,
+            autologin_user,
+        )?;
+    }
+
+    if has_plasmalogin {
+        let plasma_session = ctx
+            .target_root
+            .join("usr/share/wayland-sessions/plasma.desktop")
+            .exists()
+            .then_some("plasma.desktop");
+        configure_autologin_ini_dropin(
+            ctx,
+            "etc/plasmalogin.conf.d/autologin.conf",
+            "etc/plasmalogin.conf",
+            plasma_session,
+            autologin_user,
+        )?;
+    }
+
+    if has_lightdm {
+        let lightdm_rel = "etc/lightdm/lightdm.conf";
+        let lightdm_path = ctx.target_root.join(lightdm_rel);
+        let existing = if !ctx.dry_run && lightdm_path.is_file() {
+            fs::read_to_string(&lightdm_path).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let seat_section = if existing
+            .lines()
+            .any(|l| l.trim().eq_ignore_ascii_case("[SeatDefaults]"))
+            && !existing
+                .lines()
+                .any(|l| l.trim().eq_ignore_ascii_case("[Seat:*]"))
+        {
+            "[SeatDefaults]"
+        } else {
+            "[Seat:*]"
+        };
+
+        if let Some(uname) = autologin_user {
+            if ctx.dry_run
+                || any_target_path_exists(ctx, &["usr/bin/groupadd", "usr/sbin/groupadd"])
+            {
+                let _ = chroot_run(ctx, &["groupadd", "-f", "-r", "autologin"], None, false);
+                let _ = chroot_run(ctx, &["usermod", "-aG", "autologin", uname], None, false);
+            }
+            let content = upsert_ini_section_keys(
+                &existing,
+                seat_section,
+                &[
+                    ("autologin-user", Some(uname)),
+                    ("autologin-user-timeout", Some("0")),
+                ],
+            );
+            write_target_file(ctx, lightdm_rel, &content, None)?;
+        } else {
+            if lightdm_path.is_file() {
+                let cleaned = upsert_ini_section_keys(
+                    &existing,
+                    seat_section,
+                    &[
+                        ("autologin-user", None),
+                        ("autologin-user-timeout", None),
+                        ("autologin-session", None),
+                    ],
+                );
+                write_target_file(ctx, lightdm_rel, &cleaned, None)?;
+            }
+            remove_target_rel("etc/lightdm/lightdm.conf.d/autologin.conf", ctx);
+        }
+    }
+
+    if has_gdm {
+        let gdm_rel = "etc/gdm/custom.conf";
+        let gdm_path = ctx.target_root.join(gdm_rel);
+        let existing = if !ctx.dry_run && gdm_path.is_file() {
+            fs::read_to_string(&gdm_path).unwrap_or_default()
+        } else {
+            String::new()
+        };
+
+        if let Some(uname) = autologin_user {
+            let content = upsert_ini_section_keys(
+                &existing,
+                "[daemon]",
+                &[
+                    ("AutomaticLoginEnable", Some("True")),
+                    ("AutomaticLogin", Some(uname)),
+                    ("TimedLoginEnable", None),
+                    ("TimedLogin", None),
+                    ("TimedLoginDelay", None),
+                ],
+            );
+            write_target_file(ctx, gdm_rel, &content, None)?;
+        } else if gdm_path.is_file() {
+            let cleaned = upsert_ini_section_keys(
+                &existing,
+                "[daemon]",
+                &[
+                    ("AutomaticLoginEnable", Some("False")),
+                    ("AutomaticLogin", None),
+                    ("TimedLoginEnable", None),
+                    ("TimedLogin", None),
+                    ("TimedLoginDelay", None),
+                ],
+            );
+            write_target_file(ctx, gdm_rel, &cleaned, None)?;
+        }
+    }
+
+    Ok(())
+}
+
 pub fn configure_users_and_hostname(
     request: &InstallRequest,
     cfg: &Value,
@@ -343,37 +699,7 @@ pub fn configure_users_and_hostname(
         Some(0o440),
     )?;
 
-    let autologin_rel = "etc/sddm.conf.d/autologin.conf";
-    let autologin_path = ctx.target_root.join(autologin_rel);
-    if user.auto_login && !user.username.is_empty() {
-        let has_sddm = ctx.dry_run
-            || ctx.target_root.join("usr/bin/sddm").exists()
-            || ctx.target_root.join("etc/sddm.conf.d").exists();
-        if has_sddm {
-            let content = if !ctx.dry_run && autologin_path.is_file() {
-                let existing = fs::read_to_string(&autologin_path).unwrap_or_default();
-                let mut lines = Vec::new();
-                let mut replaced = false;
-                for l in existing.lines() {
-                    if l.trim_start().starts_with("User=") {
-                        lines.push(format!("User={}", user.username));
-                        replaced = true;
-                    } else {
-                        lines.push(l.to_string());
-                    }
-                }
-                if !replaced {
-                    lines.push(format!("User={}", user.username));
-                }
-                format!("{}\n", lines.join("\n"))
-            } else {
-                format!("[Autologin]\nUser={}\n", user.username)
-            };
-            write_target_file(ctx, autologin_rel, &content, None)?;
-        }
-    } else {
-        remove_target_rel(autologin_rel, ctx);
-    }
+    configure_display_manager_autologin(ctx, user)?;
     Ok(())
 }
 
@@ -615,11 +941,11 @@ pub fn run_online_updates(
     cfg: &Value,
     ctx: &MountContext,
 ) -> Result<()> {
+    ensure_target_pacman_keyring(ctx)?;
     if !request.parch.online_mode || !probe.internet_connected {
         ctx.log("Online Mode inactive or offline: using extracted live filesystem packages.");
         return Ok(());
     }
-    ensure_target_pacman_keyring(ctx)?;
     if !request.parch.get_latest_packages {
         ctx.log("Online Mode enabled without package upgrades; keeping live filesystem versions.");
         return Ok(());
@@ -1212,28 +1538,31 @@ pub fn configure_mkinitcpio_and_bootloader(
         BootloaderBackend::Refind if probe.is_uefi => {
             if !ctx.dry_run && !ctx.target_root.join("usr/bin/refind-install").exists() {
                 if request.parch.online_mode && probe.internet_connected {
-                    ensure_target_pacman_keyring(ctx)?;
-                    let retries = get_u64(cfg, "parch", "network_retries", 4).clamp(1, 10) as usize;
-                    if !request.parch.get_latest_packages {
-                        chroot_run_with_retry(
-                            ctx,
-                            &["pacman", "-Sy", "--noconfirm"],
-                            retries,
-                            true,
-                        )?;
-                    }
-                    chroot_run_with_retry(
+                    ensure_online_bootloader_packages(
+                        request,
+                        probe,
+                        cfg,
                         ctx,
-                        &["pacman", "-S", "--noconfirm", "--needed", "refind"],
-                        retries,
-                        true,
+                        &["refind"],
+                        &["parch-refind"],
+                        "rEFInd",
                     )?;
                 } else {
                     ctx.log("rEFInd package not present offline; falling back cleanly to GRUB.");
                     return install_grub(
-                        request, probe, prepared, &cmdline, timeout_s, grub_id, ctx,
+                        request, probe, prepared, &cmdline, timeout_s, grub_id, cfg, ctx,
                     );
                 }
+            } else if !ctx.dry_run && request.parch.online_mode && probe.internet_connected {
+                ensure_online_bootloader_packages(
+                    request,
+                    probe,
+                    cfg,
+                    ctx,
+                    &[],
+                    &["parch-refind"],
+                    "rEFInd",
+                )?;
             }
             ctx.log("Installing rEFInd bootloader for UEFI...");
             chroot_run(ctx, &["refind-install", "--yes"], None, true)?;
@@ -1258,14 +1587,19 @@ pub fn configure_mkinitcpio_and_bootloader(
                 ctx,
                 &["parch-grub", "parch-grub-theme", "grub"],
                 "GRUB",
+                cfg,
             );
         }
         BootloaderBackend::Refind => {
             ctx.log("rEFInd requires UEFI; using GRUB on Legacy BIOS.");
-            install_grub(request, probe, prepared, &cmdline, timeout_s, grub_id, ctx)?;
+            install_grub(
+                request, probe, prepared, &cmdline, timeout_s, grub_id, cfg, ctx,
+            )?;
         }
         BootloaderBackend::Grub => {
-            install_grub(request, probe, prepared, &cmdline, timeout_s, grub_id, ctx)?;
+            install_grub(
+                request, probe, prepared, &cmdline, timeout_s, grub_id, cfg, ctx,
+            )?;
         }
     }
 
@@ -1540,7 +1874,77 @@ pub fn deploy_refind_etc_config_and_themes(
     Ok(())
 }
 
-fn remove_target_packages_if_installed(ctx: &MountContext, candidates: &[&str], reason: &str) {
+fn is_target_package_installed(ctx: &MountContext, pkg: &str) -> bool {
+    chroot_run(ctx, &["pacman", "-Qq", pkg], None, false)
+        .map(|o| o.code == 0)
+        .unwrap_or(false)
+}
+
+fn ensure_online_bootloader_packages(
+    request: &InstallRequest,
+    probe: &SystemProbe,
+    cfg: &Value,
+    ctx: &MountContext,
+    required: &[&str],
+    optional: &[&str],
+    label: &str,
+) -> Result<()> {
+    if ctx.dry_run || !request.parch.online_mode || !probe.internet_connected {
+        return Ok(());
+    }
+
+    let missing_req: Vec<&str> = required
+        .iter()
+        .copied()
+        .filter(|pkg| !is_target_package_installed(ctx, pkg))
+        .collect();
+    let missing_opt: Vec<&str> = optional
+        .iter()
+        .copied()
+        .filter(|pkg| !is_target_package_installed(ctx, pkg))
+        .collect();
+
+    if missing_req.is_empty() && missing_opt.is_empty() {
+        return Ok(());
+    }
+
+    ensure_target_pacman_keyring(ctx)?;
+    let retries = get_u64(cfg, "parch", "network_retries", 4).clamp(1, 10) as usize;
+    if !request.parch.get_latest_packages {
+        chroot_run_with_retry(ctx, &["pacman", "-Sy", "--noconfirm"], retries, true)?;
+    }
+
+    let mut to_install: Vec<&str> = missing_req;
+    for pkg in missing_opt {
+        let in_repo = chroot_run(ctx, &["pacman", "-Si", pkg], None, false)
+            .map(|o| o.code == 0)
+            .unwrap_or(false);
+        if in_repo {
+            to_install.push(pkg);
+        }
+    }
+
+    if to_install.is_empty() {
+        return Ok(());
+    }
+
+    ctx.log(&format!(
+        "Installing missing {label} packages: {}",
+        to_install.join(", ")
+    ));
+    let mut cmd = Vec::with_capacity(4 + to_install.len());
+    cmd.extend(["pacman", "-S", "--noconfirm", "--needed"]);
+    cmd.extend(to_install);
+    chroot_run_with_retry(ctx, &cmd, retries, true)?;
+    Ok(())
+}
+
+fn remove_target_packages_if_installed(
+    ctx: &MountContext,
+    candidates: &[&str],
+    reason: &str,
+    cfg: &Value,
+) {
     if ctx.dry_run {
         ctx.log(&format!(
             "[dry-run] Would remove unused {reason} packages if installed: {}",
@@ -1551,11 +1955,7 @@ fn remove_target_packages_if_installed(ctx: &MountContext, candidates: &[&str], 
     let installed: Vec<&str> = candidates
         .iter()
         .copied()
-        .filter(|pkg| {
-            chroot_run(ctx, &["pacman", "-Qq", pkg], None, false)
-                .map(|o| o.code == 0)
-                .unwrap_or(false)
-        })
+        .filter(|pkg| is_target_package_installed(ctx, pkg))
         .collect();
     if installed.is_empty() {
         return;
@@ -1567,13 +1967,39 @@ fn remove_target_packages_if_installed(ctx: &MountContext, candidates: &[&str], 
     let mut args = Vec::with_capacity(3 + installed.len());
     args.extend(["pacman", "-R", "--noconfirm"]);
     args.extend(installed);
-    if let Err(e) = chroot_run(ctx, &args, None, true) {
+    if let Err(first_err) = chroot_run(ctx, &args, None, true) {
+        // Older live ISOs had `grub`/`refind` as hard dependencies of `parch-installer`;
+        // remove live-only packages first if they block dropping the unused bootloader.
+        let live_blockers: Vec<String> = get_str_list(cfg, "packages", "remove")
+            .into_iter()
+            .filter(|p| !p.trim().is_empty() && is_target_package_installed(ctx, p))
+            .collect();
+        if !live_blockers.is_empty() {
+            for pkg in &live_blockers {
+                let _ = chroot_run(ctx, &["pacman", "-R", "--noconfirm", pkg], None, false);
+            }
+            let remaining: Vec<&str> = candidates
+                .iter()
+                .copied()
+                .filter(|pkg| is_target_package_installed(ctx, pkg))
+                .collect();
+            if remaining.is_empty() {
+                return;
+            }
+            let mut retry_args = Vec::with_capacity(3 + remaining.len());
+            retry_args.extend(["pacman", "-R", "--noconfirm"]);
+            retry_args.extend(remaining);
+            if chroot_run(ctx, &retry_args, None, true).is_ok() {
+                return;
+            }
+        }
         ctx.log(&format!(
-            "Warning: failed to remove unused {reason} packages ({e}); continuing."
+            "Warning: failed to remove unused {reason} packages ({first_err}); continuing."
         ));
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn install_grub(
     request: &InstallRequest,
     probe: &SystemProbe,
@@ -1581,8 +2007,21 @@ fn install_grub(
     cmdline: &[String],
     timeout_s: u64,
     grub_id: &str,
+    cfg: &Value,
     ctx: &MountContext,
 ) -> Result<()> {
+    if !ctx.dry_run && request.parch.online_mode && probe.internet_connected {
+        ensure_online_bootloader_packages(
+            request,
+            probe,
+            cfg,
+            ctx,
+            &["grub"],
+            &["parch-grub"],
+            "GRUB",
+        )?;
+    }
+
     let cmdline_str = cmdline.join(" ");
     let grub_default = ctx.target_root.join("etc/default/grub");
     if ctx.dry_run {
@@ -1626,20 +2065,21 @@ fn install_grub(
         fs::write(&grub_default, format!("{}\n", updated.join("\n")))?;
     }
 
-    if probe.is_uefi {
+    let target_uefi = request.parch.effective_target_uefi(probe);
+    if target_uefi {
         let id_arg = format!("--bootloader-id={grub_id}");
-        chroot_run(
-            ctx,
-            &[
-                "grub-install",
-                "--target=x86_64-efi",
-                "--efi-directory=/boot/efi",
-                &id_arg,
-                "--recheck",
-            ],
-            None,
-            true,
-        )?;
+        let mut grub_args = vec![
+            "grub-install",
+            "--target=x86_64-efi",
+            "--efi-directory=/boot/efi",
+            &id_arg,
+            "--recheck",
+        ];
+        if !probe.is_uefi {
+            grub_args.push("--removable");
+            grub_args.push("--no-nvram");
+        }
+        chroot_run(ctx, &grub_args, None, true)?;
     } else {
         let target_disk = if !request.storage.target_disk.is_empty() {
             request.storage.target_disk.clone()
@@ -1665,7 +2105,7 @@ fn install_grub(
         None,
         true,
     )?;
-    remove_target_packages_if_installed(ctx, &["parch-refind", "refind"], "rEFInd");
+    remove_target_packages_if_installed(ctx, &["parch-refind", "refind"], "rEFInd", cfg);
     Ok(())
 }
 
@@ -1764,7 +2204,11 @@ pub fn apply_plugins_to_target(
             .env("PARCH_ONLINE_MODE", if is_online { "1" } else { "0" })
             .env(
                 "PARCH_BIOS_MODE",
-                if probe.is_uefi { "uefi" } else { "bios" },
+                if request.parch.effective_target_uefi(probe) {
+                    "uefi"
+                } else {
+                    "bios"
+                },
             )
             .env("PARCH_DRY_RUN", if ctx.dry_run { "1" } else { "0" })
             .stdin(Stdio::piped())
@@ -2097,8 +2541,10 @@ mod tests {
             root_partition: "/dev/vda2".into(),
             ..Default::default()
         };
-        let mut probe = SystemProbe::default();
-        probe.is_uefi = true;
+        let probe = SystemProbe {
+            is_uefi: true,
+            ..Default::default()
+        };
         let nv = NvidiaMeta::default();
 
         // Case 1: rEFInd removes unused GRUB packages
@@ -2150,6 +2596,76 @@ mod tests {
     }
 
     #[test]
+    fn test_grub_mode_uefi_and_legacy_bios_selection() {
+        let cfg = crate::config::load_config(None).expect("test operation failed");
+        let nv = NvidiaMeta::default();
+        let prepared = PreparedTarget {
+            efi_partition: "/dev/vda1".into(),
+            root_partition: "/dev/vda2".into(),
+            ..Default::default()
+        };
+
+        // Case 1: Host booted UEFI, user selects GRUB Legacy BIOS
+        let probe_uefi = SystemProbe {
+            is_uefi: true,
+            ..Default::default()
+        };
+        let mut req_bios = InstallRequest::default();
+        req_bios.parch.bootloader = BootloaderBackend::Grub;
+        req_bios.parch.grub_mode = crate::model::GrubMode::Bios;
+        req_bios.storage.target_disk = "/dev/vda".into();
+        let logs_bios = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let logs_bc = std::sync::Arc::clone(&logs_bios);
+        let ctx_b = MountContext::new(
+            std::path::PathBuf::from("/mnt/dry-grub-bios"),
+            true,
+            move |l| {
+                logs_bc
+                    .lock()
+                    .expect("test operation failed")
+                    .push(l.to_string());
+            },
+        );
+        configure_mkinitcpio_and_bootloader(&req_bios, &probe_uefi, &prepared, &cfg, &nv, &ctx_b)
+            .expect("test operation failed");
+        let out_b = logs_bios.lock().expect("test operation failed").join("\n");
+        assert!(
+            out_b.contains("grub-install --target=i386-pc --recheck /dev/vda"),
+            "expected i386-pc target when Bios selected: {out_b}"
+        );
+
+        // Case 2: Host booted Legacy BIOS, user selects GRUB UEFI
+        let probe_bios = SystemProbe {
+            is_uefi: false,
+            ..Default::default()
+        };
+        let mut req_uefi = InstallRequest::default();
+        req_uefi.parch.bootloader = BootloaderBackend::Grub;
+        req_uefi.parch.grub_mode = crate::model::GrubMode::Uefi;
+        let logs_uefi = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let logs_uc = std::sync::Arc::clone(&logs_uefi);
+        let ctx_u = MountContext::new(
+            std::path::PathBuf::from("/mnt/dry-grub-uefi"),
+            true,
+            move |l| {
+                logs_uc
+                    .lock()
+                    .expect("test operation failed")
+                    .push(l.to_string());
+            },
+        );
+        configure_mkinitcpio_and_bootloader(&req_uefi, &probe_bios, &prepared, &cfg, &nv, &ctx_u)
+            .expect("test operation failed");
+        let out_u = logs_uefi.lock().expect("test operation failed").join("\n");
+        assert!(
+            out_u.contains(
+                "grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=Parch --recheck --removable --no-nvram"
+            ),
+            "expected x86_64-efi with --removable --no-nvram when cross-installing from BIOS: {out_u}"
+        );
+    }
+
+    #[test]
     fn test_resolve_nvidia_driver_packages_sync_and_multilib() {
         let base = vec![
             "nvidia-open".to_string(),
@@ -2181,5 +2697,143 @@ mod tests {
                 "linux",
             ]
         );
+    }
+
+    #[test]
+    fn test_offline_run_online_updates_initializes_keyring() {
+        let mut req = InstallRequest::default();
+        req.parch.online_mode = false;
+        let probe = SystemProbe {
+            internet_connected: false,
+            ..Default::default()
+        };
+        let cfg = Value::Table(toml::map::Map::new());
+        let logs = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let logs_c = std::sync::Arc::clone(&logs);
+        let ctx = MountContext::new(
+            std::path::PathBuf::from("/mnt/dry-offline-keyring"),
+            true,
+            move |l| {
+                logs_c
+                    .lock()
+                    .expect("test operation failed")
+                    .push(l.to_string());
+            },
+        );
+        run_online_updates(&req, &probe, &cfg, &ctx).expect("test operation failed");
+        let joined = logs.lock().expect("test operation failed").join("\n");
+        assert!(
+            joined.contains("pacman-key --init") && joined.contains("pacman-key --populate"),
+            "expected keyring init even during offline install: {joined}"
+        );
+    }
+
+    #[test]
+    fn test_autologin_sddm_plasmalogin_lightdm_and_gdm() {
+        let base_tmp =
+            std::env::temp_dir().join(format!("parch_dm_autologin_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base_tmp);
+
+        // 1. Plasma Login Manager (existing liveuser drop-in)
+        let plasma_root = base_tmp.join("plasma");
+        fs::create_dir_all(plasma_root.join("etc/plasmalogin.conf.d"))
+            .expect("test operation failed");
+        fs::write(
+            plasma_root.join("etc/plasmalogin.conf"),
+            "[Users]\nMinimumUid=100\nMaximumUid=60000\n",
+        )
+        .expect("test operation failed");
+        fs::write(
+            plasma_root.join("etc/plasmalogin.conf.d/autologin.conf"),
+            "[Autologin]\nUser=liveuser\nSession=plasma.desktop\nRelogin=false\n\n[Users]\nMinimumUid=100\n",
+        )
+        .expect("test operation failed");
+        let ctx_p = MountContext::new(plasma_root.clone(), false, |_| {});
+        let user_on = crate::model::UserConfig {
+            username: "alireza".into(),
+            auto_login: true,
+            ..Default::default()
+        };
+        configure_display_manager_autologin(&ctx_p, &user_on).expect("test operation failed");
+        let plasma_enabled =
+            fs::read_to_string(plasma_root.join("etc/plasmalogin.conf.d/autologin.conf"))
+                .expect("test operation failed");
+        assert!(plasma_enabled.contains("User=alireza"));
+        assert!(plasma_enabled.contains("Session=plasma.desktop"));
+        assert!(!plasma_enabled.contains("liveuser"));
+
+        let user_off = crate::model::UserConfig {
+            username: "alireza".into(),
+            auto_login: false,
+            ..Default::default()
+        };
+        configure_display_manager_autologin(&ctx_p, &user_off).expect("test operation failed");
+        let plasma_disabled =
+            fs::read_to_string(plasma_root.join("etc/plasmalogin.conf.d/autologin.conf"))
+                .expect("test operation failed");
+        assert!(!plasma_disabled.contains("User="));
+        assert!(plasma_disabled.contains("MinimumUid=100"));
+
+        // 2. LightDM (preserve greeter-session/user-session while toggling autologin-user)
+        let lightdm_root = base_tmp.join("lightdm");
+        fs::create_dir_all(lightdm_root.join("etc/lightdm")).expect("test operation failed");
+        fs::write(
+            lightdm_root.join("etc/lightdm/lightdm.conf"),
+            "[Seat:*]\ngreeter-session=lightdm-slick-greeter\nuser-session=xfce\nautologin-user=liveuser\nautologin-user-timeout=0\nautologin-session=xfce\n",
+        )
+        .expect("test operation failed");
+        let ctx_l = MountContext::new(lightdm_root.clone(), false, |_| {});
+        configure_display_manager_autologin(&ctx_l, &user_on).expect("test operation failed");
+        let ldm_on = fs::read_to_string(lightdm_root.join("etc/lightdm/lightdm.conf"))
+            .expect("test operation failed");
+        assert!(ldm_on.contains("autologin-user=alireza"));
+        assert!(ldm_on.contains("greeter-session=lightdm-slick-greeter"));
+        assert!(ldm_on.contains("autologin-session=xfce"));
+
+        configure_display_manager_autologin(&ctx_l, &user_off).expect("test operation failed");
+        let ldm_off = fs::read_to_string(lightdm_root.join("etc/lightdm/lightdm.conf"))
+            .expect("test operation failed");
+        assert!(!ldm_off.contains("autologin-user="));
+        assert!(ldm_off.contains("greeter-session=lightdm-slick-greeter"));
+        assert!(ldm_off.contains("user-session=xfce"));
+
+        // 3. GDM (update [daemon] and clear live TimedLogin)
+        let gdm_root = base_tmp.join("gdm");
+        fs::create_dir_all(gdm_root.join("etc/gdm")).expect("test operation failed");
+        fs::write(
+            gdm_root.join("etc/gdm/custom.conf"),
+            "[daemon]\nAutomaticLoginEnable=true\nAutomaticLogin=liveuser\nTimedLoginEnable=true\nTimedLogin=liveuser\nTimedLoginDelay=1\nWaylandEnable=true\n\n[security]\n",
+        )
+        .expect("test operation failed");
+        let ctx_g = MountContext::new(gdm_root.clone(), false, |_| {});
+        configure_display_manager_autologin(&ctx_g, &user_on).expect("test operation failed");
+        let gdm_on = fs::read_to_string(gdm_root.join("etc/gdm/custom.conf"))
+            .expect("test operation failed");
+        assert!(gdm_on.contains("AutomaticLoginEnable=True"));
+        assert!(gdm_on.contains("AutomaticLogin=alireza"));
+        assert!(!gdm_on.contains("liveuser"));
+        assert!(gdm_on.contains("WaylandEnable=true"));
+        assert!(gdm_on.contains("[security]"));
+
+        configure_display_manager_autologin(&ctx_g, &user_off).expect("test operation failed");
+        let gdm_off = fs::read_to_string(gdm_root.join("etc/gdm/custom.conf"))
+            .expect("test operation failed");
+        assert!(gdm_off.contains("AutomaticLoginEnable=False"));
+        assert!(!gdm_off.contains("AutomaticLogin="));
+        assert!(gdm_off.contains("WaylandEnable=true"));
+
+        // 4. SDDM (creates/updates drop-in, removes when disabled)
+        let sddm_root = base_tmp.join("sddm");
+        fs::create_dir_all(sddm_root.join("etc/sddm.conf.d")).expect("test operation failed");
+        let ctx_s = MountContext::new(sddm_root.clone(), false, |_| {});
+        configure_display_manager_autologin(&ctx_s, &user_on).expect("test operation failed");
+        let sddm_on = fs::read_to_string(sddm_root.join("etc/sddm.conf.d/autologin.conf"))
+            .expect("test operation failed");
+        assert!(sddm_on.contains("[Autologin]"));
+        assert!(sddm_on.contains("User=alireza"));
+        configure_display_manager_autologin(&ctx_s, &user_off).expect("test operation failed");
+        assert!(!sddm_root.join("etc/sddm.conf.d/autologin.conf").exists());
+
+        let _ = fs::remove_dir_all(&base_tmp);
     }
 }

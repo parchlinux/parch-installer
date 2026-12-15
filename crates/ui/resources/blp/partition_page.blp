@@ -42,7 +42,7 @@ template $ParchPartitionPage : Adw.Bin {
               styles ["page-title"]
             }
 
-            Label {
+            Label subtitle_label {
               label: "Choose automatic setup, Dual-Boot resize, System Refresh, or the interactive partition editor.";
               xalign: 0;
               wrap: true;
@@ -57,7 +57,7 @@ template $ParchPartitionPage : Adw.Bin {
           }
         }
 
-        Adw.PreferencesGroup {
+        Adw.PreferencesGroup mode_group {
           title: "Installation Mode";
 
           Adw.ComboRow mode_row {
@@ -115,7 +115,7 @@ template $ParchPartitionPage : Adw.Bin {
           spacing: 14;
           visible: false;
 
-          Adw.PreferencesGroup {
+          Adw.PreferencesGroup alongside_group {
             title: "Install Alongside Existing OS (Dual-Boot)";
             description: "Shrink an existing partition cleanly or use unallocated space while preserving your existing OS and EFI entries.";
 
@@ -152,7 +152,7 @@ template $ParchPartitionPage : Adw.Bin {
             styles ["card"]
             margin-top: 4;
 
-            Label {
+            Label alongside_alloc_title {
               label: "Adjust Dual-Boot Space Allocation";
               xalign: 0;
               margin-top: 10;
@@ -267,7 +267,7 @@ template $ParchPartitionPage : Adw.Bin {
           spacing: 14;
           visible: false;
 
-          Adw.PreferencesGroup {
+          Adw.PreferencesGroup manual_editor_group {
             title: "Interactive Partition Editor";
 
             Adw.ComboRow manual_disk_row {

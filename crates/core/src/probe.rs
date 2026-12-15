@@ -1390,7 +1390,7 @@ mod tests {
 
         let measured = measure_refresh_home_data_bytes(&tmp);
         assert!(
-            measured >= 8192 && measured < 32768,
+            (8192..32768).contains(&measured),
             "expected only Documents/notes.bin (~8-12 KiB), got {measured} bytes"
         );
         let _ = fs::remove_dir_all(&tmp);

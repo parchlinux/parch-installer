@@ -47,13 +47,13 @@ badge = "VERSATILE"
 [[branding.slides]]
 title = "Always Upstream, Never Stale"
 body = "We track Arch closely. You get updates fast, packages clean, and surprises rare."
-icon_name = "software-update-available-symbolic"
+icon_name = "view-refresh-symbolic"
 badge = "UPSTREAM"
 
 [[branding.slides]]
 title = "Install and Ignite"
 body = "Skip the scripts — Parch installer lights the fuse, launching you into Arch's fire with simplicity and speed."
-icon_name = "system-software-install-symbolic"
+icon_name = "system-run-symbolic"
 badge = "FAST INSTALL"
 
 [[branding.slides]]
@@ -157,6 +157,7 @@ kernel_rel_paths = [
 
 [bootloader]
 backend = "refind"                # refind | grub (automatically falls back to grub on Legacy BIOS)
+grub_mode = "auto"                # auto | uefi | bios (target firmware when using GRUB)
 experimental_enabled = true       # Enabled by default; set false in ISO config to restrict to GRUB
 allowed_backends = ["refind", "grub"]
 allow_user_selection = true       # Show bootloader selector in Parch Settings by default

@@ -57,6 +57,16 @@ template $ParchWelcomePage : Adw.Bin {
             spacing: 10;
             halign: center;
 
+            Button lang_btn {
+              tooltip-text: "Switch installer language between English and Persian";
+              styles ["pill"]
+
+              child: Adw.ButtonContent lang_btn_content {
+                icon-name: "preferences-desktop-locale-symbolic";
+                label: "فارسی";
+              };
+            }
+
             LinkButton support_btn {
               label: "Support Forum";
             }

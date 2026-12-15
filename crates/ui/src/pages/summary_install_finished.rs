@@ -8,7 +8,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::{announce_text, set_a11y_label, InstallerState};
+use crate::{announce_text, is_persian, set_a11y_label, tr, tr_args, InstallerState};
 use parch_installer_core::config::{get_str, DistroBranding};
 use parch_installer_core::model::{NvidiaSupport, PartitionMode};
 use parch_installer_core::plugins::{ChoicePluginSpec, LoadedScriptPlugin};
@@ -58,11 +58,19 @@ glib::wrapper! {
 impl SummaryPage {
     pub fn new(branding: &DistroBranding) -> Self {
         let obj: Self = glib::Object::new();
-        obj.imp().subtitle_label.set_text(&format!(
-            "Review all configuration details before installing {}.",
-            branding.distro_label
-        ));
+        obj.apply_translations(branding);
         obj
+    }
+
+    pub fn apply_translations(&self, branding: &DistroBranding) {
+        let imp = self.imp();
+        imp.title_label.set_text(&tr("summary-page-title"));
+        imp.subtitle_label.set_text(&tr_args(
+            "summary-subtitle",
+            &[("distro", &branding.distro_label)],
+        ));
+        imp.disk_warning_banner.set_title(&tr("summary-warning"));
+        imp.summary_group.set_title(&tr("summary-group"));
     }
 
     pub fn focus_target(&self) -> gtk4::Widget {
@@ -87,36 +95,41 @@ impl SummaryPage {
         choices: &BTreeMap<String, ChoicePluginSpec>,
         scripts: &BTreeMap<String, LoadedScriptPlugin>,
     ) {
+        self.apply_translations(&st.branding);
         let imp = self.imp();
         for r in imp.rows.borrow_mut().drain(..) {
             imp.summary_group.remove(&r);
         }
 
         self.add_row(
-            "Target Edition",
+            &tr("summary-row-distro"),
             &st.branding.distro_label,
             "applications-system-symbolic",
         );
 
         let is_online = st.request.parch.online_mode && st.probe.internet_connected;
         let mode_desc = if is_online && st.request.parch.get_latest_packages {
-            "Online Mode (update outdated packages from repositories; keep up-to-date packages from live FS)"
+            tr("summary-src-online-latest")
         } else if is_online {
-            "Online Mode (drivers/add-ons enabled; using live FS base packages)"
+            tr("summary-src-online-drivers")
         } else {
-            "Offline Mode (installing directly from live ISO filesystem)"
+            tr("summary-src-offline")
         };
         self.add_row(
-            "Installation Source and Updates",
-            mode_desc,
+            &tr("summary-row-source"),
+            &mode_desc,
             "network-transmit-receive-symbolic",
         );
 
         self.add_row(
-            "Location and Keyboard",
-            &format!(
-                "Timezone: {} | Locale: {} | Keyboard: {}",
-                st.request.timezone, st.request.locale, st.request.keyboard_layout
+            &tr("summary-row-locale"),
+            &tr_args(
+                "summary-loc-details",
+                &[
+                    ("tz", &st.request.timezone),
+                    ("locale", &st.request.locale),
+                    ("kb", &st.request.keyboard_layout),
+                ],
             ),
             "preferences-desktop-locale-symbolic",
         );
@@ -124,59 +137,67 @@ impl SummaryPage {
         let sp = &st.request.storage;
         let storage_desc = match sp.mode {
             PartitionMode::Erase => {
-                let enc = if sp.encrypt {
-                    " + LUKS2 encryption"
-                } else {
-                    ""
-                };
-                let sep = if sp.erase_separate_home {
-                    format!(
-                        " + Separate ext4 /home (Root: {:.1} GiB)",
-                        sp.erase_root_size_mib as f64 / 1024.0
-                    )
-                } else {
-                    String::new()
-                };
-                format!(
-                    "Erase {} | Filesystem: {}{sep}{enc} | Swap: {}",
-                    sp.target_disk,
-                    sp.filesystem.as_str(),
-                    sp.swap_mode.as_str()
+                let mut extras = String::new();
+                if sp.erase_separate_home {
+                    let gib = format!("{:.1}", sp.erase_root_size_mib as f64 / 1024.0);
+                    extras.push_str(&tr_args("summary-extra-sep-home", &[("gib", &gib)]));
+                }
+                if sp.encrypt {
+                    extras.push_str(&tr("summary-extra-luks"));
+                }
+                tr_args(
+                    "summary-storage-erase",
+                    &[
+                        ("disk", &sp.target_disk),
+                        ("fs", sp.filesystem.as_str()),
+                        ("extras", &extras),
+                        ("swap", sp.swap_mode.as_str()),
+                    ],
                 )
             }
             PartitionMode::Alongside => {
                 if let Some(ref al) = sp.alongside {
-                    format!(
-                        "Install Alongside on {} (Parch: {:.1} GiB {}, Existing EFI preserved)",
-                        al.disk_path,
-                        al.new_root_size_mib as f64 / 1024.0,
-                        al.filesystem.as_str()
+                    let gib = format!("{:.1}", al.new_root_size_mib as f64 / 1024.0);
+                    tr_args(
+                        "summary-storage-alongside",
+                        &[
+                            ("disk", &al.disk_path),
+                            ("gib", &gib),
+                            ("fs", al.filesystem.as_str()),
+                        ],
                     )
                 } else {
-                    "Install Alongside (Dual-Boot)".to_string()
+                    tr("summary-storage-alongside-short")
                 }
             }
             PartitionMode::Refresh => {
                 if let Some(ref hm) = sp.refresh_home_migration {
-                    format!(
-                        "Refresh {} ({}) | Copy /home -> new separate partition {} ({:.1} GiB ext4)",
-                        sp.refresh_root_partition,
-                        sp.filesystem.as_str(),
-                        hm.new_home_partition,
-                        hm.new_home_size_mib as f64 / 1024.0
+                    let gib = format!("{:.1}", hm.new_home_size_mib as f64 / 1024.0);
+                    tr_args(
+                        "summary-storage-refresh-mig",
+                        &[
+                            ("root", &sp.refresh_root_partition),
+                            ("fs", sp.filesystem.as_str()),
+                            ("home", &hm.new_home_partition),
+                            ("gib", &gib),
+                        ],
                     )
                 } else if !sp.refresh_home_partition.is_empty() {
-                    format!(
-                        "Refresh {} ({}) | Preserve separate /home on {}",
-                        sp.refresh_root_partition,
-                        sp.filesystem.as_str(),
-                        sp.refresh_home_partition
+                    tr_args(
+                        "summary-storage-refresh-sep",
+                        &[
+                            ("root", &sp.refresh_root_partition),
+                            ("fs", sp.filesystem.as_str()),
+                            ("home", &sp.refresh_home_partition),
+                        ],
                     )
                 } else {
-                    format!(
-                        "Refresh {} ({}) | Preserve /home user data",
-                        sp.refresh_root_partition,
-                        sp.filesystem.as_str()
+                    tr_args(
+                        "summary-storage-refresh",
+                        &[
+                            ("root", &sp.refresh_root_partition),
+                            ("fs", sp.filesystem.as_str()),
+                        ],
                     )
                 }
             }
@@ -186,15 +207,18 @@ impl SummaryPage {
                     .as_ref()
                     .map(|m| m.root_partition.as_str())
                     .unwrap_or("");
-                format!(
-                    "Manual layout on root {root_p} ({}) | {} queued operation(s)",
-                    sp.filesystem.as_str(),
-                    sp.operations.len()
+                tr_args(
+                    "summary-storage-manual",
+                    &[
+                        ("root", root_p),
+                        ("fs", sp.filesystem.as_str()),
+                        ("ops", &sp.operations.len().to_string()),
+                    ],
                 )
             }
         };
         self.add_row(
-            "Storage and Partitioning",
+            &tr("summary-row-storage"),
             &storage_desc,
             "drive-harddisk-symbolic",
         );
@@ -206,66 +230,87 @@ impl SummaryPage {
                 op.summary.clone()
             };
             self.add_row(
-                &format!("Disk Action {}", i + 1),
+                &tr_args("summary-row-action", &[("num", &(i + 1).to_string())]),
                 &txt,
                 "drive-harddisk-symbolic",
             );
         }
 
         self.add_row(
-            "Account and Hostname",
-            &format!(
-                "User: {} (sudo via wheel; root locked) | Hostname: {}",
-                st.request.user.username, st.request.user.hostname
+            &tr("summary-row-user"),
+            &tr_args(
+                "summary-user-details",
+                &[
+                    ("user", &st.request.user.username),
+                    ("host", &st.request.user.hostname),
+                ],
             ),
             "avatar-default-symbolic",
         );
 
         let nv_policy = get_str(&st.cfg, "nvidia", "source", "auto");
         let nv_desc = match st.probe.nvidia_support {
-            NvidiaSupport::None => "Standard open-source graphics (no NVIDIA GPU)",
-            NvidiaSupport::LegacyDropped => "Legacy NVIDIA GPU detected (kernel nouveau)",
+            NvidiaSupport::None => tr("summary-gpu-none"),
+            NvidiaSupport::LegacyDropped => tr("summary-gpu-legacy"),
             NvidiaSupport::SupportedOpen => {
                 if is_online && nv_policy == "auto" {
-                    "NVIDIA Turing+ detected (nvidia-open will be installed online)"
+                    tr("summary-gpu-online")
                 } else if nv_policy == "nouveau" {
-                    "NVIDIA Turing+ detected (configured to use in-kernel nouveau)"
+                    tr("summary-gpu-policy")
                 } else if !st.probe.internet_connected {
-                    "NVIDIA Turing+ detected (offline: using in-kernel nouveau)"
+                    tr("summary-gpu-offline")
                 } else {
-                    "NVIDIA Turing+ detected (Online Mode off: using in-kernel nouveau)"
+                    tr("summary-gpu-online-off")
                 }
             }
         };
-        self.add_row("Graphics and Drivers", nv_desc, "video-display-symbolic");
+        self.add_row(&tr("summary-row-gpu"), &nv_desc, "video-display-symbolic");
 
-        let bl_name = if st.request.parch.bootloader
-            == parch_installer_core::model::BootloaderBackend::Refind
-        {
-            "rEFInd (UEFI)"
+        let bl_name = match st.request.parch.bootloader {
+            parch_installer_core::model::BootloaderBackend::Refind if st.probe.is_uefi => {
+                tr("summary-bl-refind")
+            }
+            parch_installer_core::model::BootloaderBackend::Refind => tr("summary-bl-grub-bios"),
+            parch_installer_core::model::BootloaderBackend::Grub => {
+                if st.request.parch.effective_target_uefi(&st.probe) {
+                    tr("summary-bl-grub-uefi")
+                } else {
+                    tr("summary-bl-grub-bios")
+                }
+            }
+        };
+        let on_txt = tr("summary-on");
+        let off_txt = tr("summary-off");
+        let bat_txt = if st.request.parch.battery_guard {
+            format!("{}%", st.request.parch.battery_limit)
         } else {
-            "GRUB"
+            off_txt.clone()
         };
         self.add_row(
-            "Bootloader and System Tuning",
-            &format!(
-                "Bootloader: {bl_name} | RTC: {} | ZRAM: {} | HiDPI: {} | Battery Guard: {}",
-                st.request.parch.rtc_mode.as_str(),
-                if st.request.parch.enable_zram {
-                    "On"
-                } else {
-                    "Off"
-                },
-                if st.request.parch.hidpi_autoscale {
-                    "On"
-                } else {
-                    "Off"
-                },
-                if st.request.parch.battery_guard {
-                    format!("{}%", st.request.parch.battery_limit)
-                } else {
-                    "Off".to_string()
-                }
+            &tr("summary-row-boot"),
+            &tr_args(
+                "summary-boot-details",
+                &[
+                    ("bl", &bl_name),
+                    ("rtc", st.request.parch.rtc_mode.as_str()),
+                    (
+                        "zram",
+                        if st.request.parch.enable_zram {
+                            &on_txt
+                        } else {
+                            &off_txt
+                        },
+                    ),
+                    (
+                        "hidpi",
+                        if st.request.parch.hidpi_autoscale {
+                            &on_txt
+                        } else {
+                            &off_txt
+                        },
+                    ),
+                    ("bat", &bat_txt),
+                ],
             ),
             "preferences-system-symbolic",
         );
@@ -274,16 +319,21 @@ impl SummaryPage {
             if let Some(spec) = choices.get(pid) {
                 let sel_id = ans.get("selected").and_then(|v| v.as_str()).unwrap_or("");
                 if let Some(opt) = spec.options.iter().find(|o| o.id == sel_id) {
-                    let mut details = format!("Selected: {}", opt.title);
+                    let mut details = tr_args("summary-selected", &[("opt", &opt.title)]);
                     if !opt.packages_install.is_empty() && is_online {
-                        details
-                            .push_str(&format!(" | Install: {}", opt.packages_install.join(", ")));
+                        details.push_str(&tr_args(
+                            "summary-install-pkgs",
+                            &[("pkgs", &opt.packages_install.join(", "))],
+                        ));
                     }
                     if !opt.packages_remove.is_empty() {
-                        details.push_str(&format!(" | Remove: {}", opt.packages_remove.join(", ")));
+                        details.push_str(&tr_args(
+                            "summary-remove-pkgs",
+                            &[("pkgs", &opt.packages_remove.join(", "))],
+                        ));
                     }
                     self.add_row(
-                        &format!("Add-on: {}", spec.step_title),
+                        &tr_args("summary-addon", &[("title", &spec.step_title)]),
                         &details,
                         "application-x-addon-symbolic",
                     );
@@ -292,7 +342,7 @@ impl SummaryPage {
                 let summary_vals: Vec<String> =
                     ans.iter().map(|(k, v)| format!("{k}={v}")).collect();
                 self.add_row(
-                    &format!("Plugin: {}", loaded.manifest.step_title),
+                    &tr_args("summary-plugin", &[("title", &loaded.manifest.step_title)]),
                     &summary_vals.join(" | "),
                     "application-x-addon-symbolic",
                 );
@@ -309,6 +359,8 @@ mod inst_imp {
     pub struct InstallPage {
         #[template_child]
         pub title_label: TemplateChild<gtk4::Label>,
+        #[template_child]
+        pub subtitle_label: TemplateChild<gtk4::Label>,
         #[template_child]
         pub slideshow_frame: TemplateChild<gtk4::Box>,
         #[template_child]
@@ -327,6 +379,8 @@ mod inst_imp {
         pub phase_label: TemplateChild<gtk4::Label>,
         #[template_child]
         pub progress_bar: TemplateChild<gtk4::ProgressBar>,
+        #[template_child]
+        pub log_expander: TemplateChild<gtk4::Expander>,
         #[template_child]
         pub copy_log_btn: TemplateChild<gtk4::Button>,
         #[template_child]
@@ -363,21 +417,22 @@ glib::wrapper! {
         @implements gtk4::Accessible, gtk4::Buildable, gtk4::ConstraintTarget;
 }
 
+const INSTALL_STEP_KEYS: [&str; 6] = [
+    "install-step-1",
+    "install-step-2",
+    "install-step-3",
+    "install-step-4",
+    "install-step-5",
+    "install-step-6",
+];
+
 impl InstallPage {
     pub fn new(cfg: &toml::Value) -> Self {
         let obj: Self = glib::Object::new();
         let imp = obj.imp();
 
-        let step_names = [
-            "1. Disks",
-            "2. RootFS",
-            "3. Updates",
-            "4. System",
-            "5. Bootloader",
-            "6. Cleanup",
-        ];
-        for name in step_names {
-            let lbl = gtk4::Label::new(Some(name));
+        for (idx, key) in INSTALL_STEP_KEYS.iter().enumerate() {
+            let lbl = gtk4::Label::new(Some(&format!("{}. {}", idx + 1, tr(key))));
             lbl.add_css_class("stepper-pill");
             imp.stepper_box.append(&lbl);
             imp.stepper_pills.borrow_mut().push(lbl);
@@ -425,7 +480,7 @@ impl InstallPage {
                 let icon_name = s
                     .get("icon_name")
                     .and_then(toml::Value::as_str)
-                    .unwrap_or("system-software-install-symbolic");
+                    .unwrap_or("system-run-symbolic");
                 let ico = gtk4::Image::from_icon_name(icon_name);
                 ico.set_pixel_size(56);
                 icon_wrap.append(&ico);
@@ -520,6 +575,27 @@ impl InstallPage {
         self.imp().title_label.clone().upcast()
     }
 
+    pub fn apply_translations(&self) {
+        let imp = self.imp();
+        imp.title_label.set_text(&tr("install-page-title"));
+        imp.subtitle_label.set_text(&tr("install-page-subtitle"));
+        imp.prev_slide_btn
+            .set_tooltip_text(Some(&tr("install-prev-slide-tip")));
+        imp.next_slide_btn
+            .set_tooltip_text(Some(&tr("install-next-slide-tip")));
+        imp.log_expander
+            .set_label(Some(&tr("install-log-expander")));
+        imp.copy_log_btn.set_label(&tr("install-copy-log"));
+        if imp.progress_bar.fraction() < 0.03 {
+            imp.phase_label.set_text(&tr("install-phase-prep"));
+        }
+        for (idx, pill) in imp.stepper_pills.borrow().iter().enumerate() {
+            if let Some(key) = INSTALL_STEP_KEYS.get(idx) {
+                pill.set_text(&format!("{}. {}", idx + 1, tr(key)));
+            }
+        }
+    }
+
     pub fn step_slide(&self, delta: isize) {
         let imp = self.imp();
         let cards = imp.slide_cards.borrow();
@@ -586,17 +662,29 @@ impl InstallPage {
 
     pub fn set_phase(&self, step_index: usize, title: &str, progress: f64) {
         let imp = self.imp();
-        imp.phase_label.set_text(title);
+        let display_title = if is_persian() {
+            if title == "Installation finished" {
+                tr("install-phase-done")
+            } else if step_index <= 5 {
+                tr(&format!("install-phase-{step_index}"))
+            } else {
+                title.to_string()
+            }
+        } else {
+            title.to_string()
+        };
+
+        imp.phase_label.set_text(&display_title);
         let clamped = progress.clamp(0.0, 1.0);
+        let pct = (clamped * 100.0) as i32;
         imp.progress_bar.set_fraction(clamped);
-        imp.progress_bar
-            .set_text(Some(&format!("{}%", (clamped * 100.0) as i32)));
+        imp.progress_bar.set_text(Some(&format!("{pct}%")));
         set_a11y_label(
             &*imp.progress_bar,
-            &format!("Installation Progress: {}%", (clamped * 100.0) as i32),
-            Some(title),
+            &tr_args("install-progress-bar-a11y", &[("pct", &pct.to_string())]),
+            Some(&display_title),
         );
-        announce_text(&*imp.phase_label, title, false);
+        announce_text(&*imp.phase_label, &display_title, false);
 
         for (i, pill) in imp.stepper_pills.borrow().iter().enumerate() {
             pill.remove_css_class("active");
@@ -630,6 +718,7 @@ mod fin_imp {
         pub latest_error: RefCell<String>,
         pub branding_title: RefCell<String>,
         pub branding_subtitle: RefCell<String>,
+        pub result_ok: Cell<Option<bool>>,
     }
 
     #[glib::object_subclass]
@@ -659,15 +748,10 @@ glib::wrapper! {
 impl FinishedPage {
     pub fn new(branding: &DistroBranding) -> Self {
         let obj: Self = glib::Object::new();
-        let imp = obj.imp();
-        *imp.branding_title.borrow_mut() = branding.finished_title.clone();
-        *imp.branding_subtitle.borrow_mut() = branding.finished_subtitle.clone();
-        imp.status_page.set_title(&branding.finished_title);
-        imp.status_page
-            .set_description(Some(&branding.finished_subtitle));
+        obj.apply_translations(branding);
 
         let obj_c = obj.clone();
-        imp.save_log_btn.connect_clicked(move |btn| {
+        obj.imp().save_log_btn.connect_clicked(move |btn| {
             let err_text = obj_c.imp().latest_error.borrow().clone();
             let home = std::env::var("HOME")
                 .map(PathBuf::from)
@@ -689,6 +773,37 @@ impl FinishedPage {
         });
 
         obj
+    }
+
+    pub fn apply_translations(&self, branding: &DistroBranding) {
+        let imp = self.imp();
+        let (title, subtitle) = if is_persian() {
+            (
+                tr_args(
+                    "finished-title-distro",
+                    &[("distro", &branding.distro_label)],
+                ),
+                tr_args(
+                    "finished-subtitle-distro",
+                    &[("distro", &branding.distro_label)],
+                ),
+            )
+        } else {
+            (
+                branding.finished_title.clone(),
+                branding.finished_subtitle.clone(),
+            )
+        };
+        *imp.branding_title.borrow_mut() = title.clone();
+        *imp.branding_subtitle.borrow_mut() = subtitle.clone();
+        if imp.result_ok.get() != Some(false) {
+            imp.status_page.set_title(&title);
+            imp.status_page.set_description(Some(&subtitle));
+        }
+        imp.save_log_btn.set_label(&tr("finished-save-log"));
+        imp.support_btn.set_label(&tr("finished-open-forum"));
+        imp.close_btn.set_label(&tr("finished-close"));
+        imp.reboot_btn.set_label(&tr("finished-reboot"));
     }
 
     pub fn close_button(&self) -> gtk4::Button {
@@ -715,6 +830,7 @@ impl FinishedPage {
         full_log: &str,
     ) {
         let imp = self.imp();
+        imp.result_ok.set(Some(ok));
         let t = title
             .filter(|s| !s.is_empty())
             .map(str::to_string)
@@ -722,7 +838,7 @@ impl FinishedPage {
                 if ok {
                     imp.branding_title.borrow().clone()
                 } else {
-                    "Installation Failed".to_string()
+                    tr("finished-failed")
                 }
             });
         let d = details

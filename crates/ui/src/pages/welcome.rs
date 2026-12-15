@@ -23,6 +23,10 @@ mod imp {
         #[template_child]
         pub subtitle_label: TemplateChild<gtk4::Label>,
         #[template_child]
+        pub lang_btn: TemplateChild<gtk4::Button>,
+        #[template_child]
+        pub lang_btn_content: TemplateChild<adw::ButtonContent>,
+        #[template_child]
         pub support_btn: TemplateChild<gtk4::LinkButton>,
         #[template_child]
         pub recheck_btn: TemplateChild<gtk4::Button>,
@@ -73,15 +77,46 @@ impl WelcomePage {
             &format!("{} logo", branding.distro_label),
             None,
         );
-        imp.title_label.set_text(&branding.welcome_title);
-        set_a11y_label(
-            &*imp.title_label,
-            &branding.welcome_title,
-            Some(&branding.welcome_subtitle),
-        );
-        imp.subtitle_label.set_text(&branding.welcome_subtitle);
         imp.support_btn.set_uri(&branding.support_url);
+        obj.apply_translations(branding);
         obj
+    }
+
+    pub fn apply_translations(&self, branding: &DistroBranding) {
+        let imp = self.imp();
+        let (title, subtitle) = if crate::is_persian() {
+            (
+                crate::tr_args(
+                    "welcome-title-distro",
+                    &[("distro", &branding.distro_label)],
+                ),
+                crate::tr_args(
+                    "welcome-subtitle-distro",
+                    &[("distro", &branding.distro_label)],
+                ),
+            )
+        } else {
+            (
+                branding.welcome_title.clone(),
+                branding.welcome_subtitle.clone(),
+            )
+        };
+        imp.title_label.set_text(&title);
+        set_a11y_label(&*imp.title_label, &title, Some(&subtitle));
+        imp.subtitle_label.set_text(&subtitle);
+
+        imp.lang_btn_content
+            .set_label(&crate::tr("lang-switch-label"));
+        imp.lang_btn
+            .set_tooltip_text(Some(&crate::tr("lang-switch-tip")));
+        imp.support_btn.set_label(&crate::tr("support-forum"));
+        imp.recheck_btn.set_label(&crate::tr("recheck-system"));
+        imp.recheck_btn
+            .set_tooltip_text(Some(&crate::tr("recheck-system-tip")));
+        imp.checks_group.set_title(&crate::tr("checks-group-title"));
+        imp.checks_group
+            .set_description(Some(&crate::tr("checks-group-desc")));
+        imp.gpu_row.set_title(&crate::tr("gpu-plan-title"));
     }
 
     pub fn focus_target(&self) -> gtk4::Widget {
@@ -90,6 +125,10 @@ impl WelcomePage {
 
     pub fn connect_recheck<F: Fn() + 'static>(&self, cb: F) {
         self.imp().recheck_btn.connect_clicked(move |_| cb());
+    }
+
+    pub fn connect_language_toggle<F: Fn() + 'static>(&self, cb: F) {
+        self.imp().lang_btn.connect_clicked(move |_| cb());
     }
 
     fn load_logo(&self, branding: &DistroBranding) {
@@ -126,7 +165,7 @@ impl WelcomePage {
             .iter()
             .find(|d| !d.is_live_media)
             .map(|d| format!("{} ({})", d.name, format_gib(d.size_bytes)))
-            .unwrap_or_else(|| "No disk".to_string());
+            .unwrap_or_else(|| crate::tr("spec-no-disk"));
         let gpu_short = probe
             .gpus
             .first()
@@ -135,10 +174,10 @@ impl WelcomePage {
         let fw_chip = if probe.is_uefi { "UEFI" } else { "BIOS" };
         let specs = [
             fw_chip.to_string(),
-            format!("{} CPU Threads", probe.cpu_cores),
-            format!("{} RAM", format_gib(probe.total_ram_bytes)),
-            format!("GPU: {gpu_short}"),
-            format!("Disk: {primary_disk}"),
+            crate::tr_args("spec-cpu", &[("cores", &probe.cpu_cores.to_string())]),
+            crate::tr_args("spec-ram", &[("ram", &format_gib(probe.total_ram_bytes))]),
+            crate::tr_args("spec-gpu", &[("gpu", &gpu_short)]),
+            crate::tr_args("spec-disk", &[("disk", &primary_disk)]),
         ];
         for text in specs {
             let lbl = gtk4::Label::new(Some(&text));
@@ -148,38 +187,31 @@ impl WelcomePage {
 
         let source_policy = get_str(cfg, "nvidia", "source", "auto");
         let gpu_summary = match probe.nvidia_support {
-            NvidiaSupport::None => {
-                "No NVIDIA GPU detected (open-source Mesa/kernel graphics)".to_string()
-            }
-            NvidiaSupport::LegacyDropped => {
-                "Legacy pre-Turing NVIDIA GPU detected; using in-kernel nouveau driver".to_string()
-            }
+            NvidiaSupport::None => crate::tr("gpu-none"),
+            NvidiaSupport::LegacyDropped => crate::tr("gpu-legacy"),
             NvidiaSupport::SupportedOpen => {
                 if source_policy == "nouveau" {
-                    "Turing+ NVIDIA GPU detected; configured to use nouveau".to_string()
+                    crate::tr("gpu-policy-nouveau")
                 } else if source_policy == "none" {
-                    "Turing+ NVIDIA GPU detected; driver installation disabled by config"
-                        .to_string()
+                    crate::tr("gpu-policy-none")
                 } else if !probe.internet_connected {
-                    "Turing+ NVIDIA GPU detected (offline: using nouveau; connect internet for nvidia-open)"
-                        .to_string()
+                    crate::tr("gpu-offline")
                 } else if !online_mode {
-                    "Turing+ NVIDIA GPU detected (Online Mode off: using nouveau; enable Online Mode for nvidia-open)"
-                        .to_string()
+                    crate::tr("gpu-online-off")
                 } else {
                     let prime = if probe.has_hybrid_gpu {
                         " + PRIME hybrid"
                     } else {
                         ""
                     };
-                    format!("Turing+ NVIDIA GPU detected (Online Mode: nvidia-open{prime})")
+                    crate::tr_args("gpu-online-on", &[("prime", prime)])
                 }
             }
         };
         imp.gpu_row.set_subtitle(&gpu_summary);
         set_a11y_label(
             &*imp.gpu_row,
-            "Graphics and Driver Plan",
+            &crate::tr("gpu-plan-title"),
             Some(&gpu_summary),
         );
 
@@ -189,18 +221,26 @@ impl WelcomePage {
         }
 
         for chk in &probe.checks {
-            let (icon_name, css_cls, tag_text) = match chk.status {
-                CheckStatus::Pass => ("emblem-ok-symbolic", "status-pass", "OK"),
-                CheckStatus::Warn => ("dialog-warning-symbolic", "status-warn", "Warning"),
-                CheckStatus::Fail => ("dialog-error-symbolic", "status-fail", "Failed"),
+            let (icon_name, css_cls, tag_key) = match chk.status {
+                CheckStatus::Pass => ("emblem-ok-symbolic", "status-pass", "status-ok"),
+                CheckStatus::Warn => ("dialog-warning-symbolic", "status-warn", "status-warn"),
+                CheckStatus::Fail => ("dialog-error-symbolic", "status-fail", "status-fail"),
+            };
+            let tag_text = crate::tr(tag_key);
+            let title_key = format!("check-title-{}", chk.key);
+            let title_tr = crate::tr(&title_key);
+            let display_title = if crate::is_persian() && title_tr != title_key {
+                title_tr
+            } else {
+                chk.title.clone()
             };
             let row = adw::ActionRow::builder()
-                .title(&chk.title)
+                .title(&display_title)
                 .subtitle(&chk.details)
                 .build();
             row.add_prefix(&gtk4::Image::from_icon_name(icon_name));
             let pill = gtk4::Label::builder()
-                .label(tag_text)
+                .label(&tag_text)
                 .valign(gtk4::Align::Center)
                 .build();
             pill.add_css_class("status-pill");
@@ -208,7 +248,7 @@ impl WelcomePage {
             row.add_suffix(&pill);
             set_a11y_label(
                 &row,
-                &format!("{}: {tag_text}", chk.title),
+                &format!("{display_title}: {tag_text}"),
                 Some(&chk.details),
             );
             imp.checks_group.add(&row);

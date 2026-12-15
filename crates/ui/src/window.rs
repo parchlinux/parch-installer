@@ -53,6 +53,8 @@ mod imp {
         #[template_child]
         pub sidebar_sub_label: TemplateChild<gtk4::Label>,
         #[template_child]
+        pub sidebar_steps_heading: TemplateChild<gtk4::Label>,
+        #[template_child]
         pub steps_list: TemplateChild<gtk4::ListBox>,
         #[template_child]
         pub dry_run_badge: TemplateChild<gtk4::Label>,
@@ -71,12 +73,15 @@ mod imp {
         pub(crate) steps: RefCell<Vec<StepEntry>>,
         pub step_rows: RefCell<Vec<gtk4::ListBoxRow>>,
         pub step_icons: RefCell<Vec<gtk4::Image>>,
+        pub step_labels: RefCell<Vec<gtk4::Label>>,
         pub current_idx: Cell<usize>,
         pub installing: Cell<bool>,
         pub log_history: RefCell<Vec<String>>,
         pub plugin_sync_callbacks: RefCell<Vec<Rc<dyn Fn()>>>,
 
         pub welcome_page: RefCell<Option<WelcomePage>>,
+        pub locale_page: RefCell<Option<LocalePage>>,
+        pub keyboard_page: RefCell<Option<KeyboardPage>>,
         pub parch_page: RefCell<Option<ParchSettingsPage>>,
         pub partition_page: RefCell<Option<PartitionPage>>,
         pub users_page: RefCell<Option<UsersPage>>,
@@ -165,6 +170,7 @@ impl InstallerWindow {
 
         obj.build_steps(&shared);
         obj.refresh_all_probe_ui(&shared);
+        obj.apply_translations(&shared);
         obj.wire_chrome(&shared);
         obj.register_shortcuts();
         obj.go_to_step(0, false);
@@ -232,6 +238,14 @@ impl InstallerWindow {
             let st_c = Rc::clone(state);
             welcome_pg.connect_recheck(move || obj_c.recheck_hardware(&st_c));
         }
+        {
+            let obj_c = self.clone();
+            let st_c = Rc::clone(state);
+            welcome_pg.connect_language_toggle(move || {
+                crate::toggle_language();
+                obj_c.apply_translations(&st_c);
+            });
+        }
 
         let locale_pg = {
             let st_c = Rc::clone(state);
@@ -298,6 +312,8 @@ impl InstallerWindow {
         }
 
         *imp.welcome_page.borrow_mut() = Some(welcome_pg.clone());
+        *imp.locale_page.borrow_mut() = Some(locale_pg.clone());
+        *imp.keyboard_page.borrow_mut() = Some(kb_pg.clone());
         *imp.parch_page.borrow_mut() = Some(parch_pg.clone());
         *imp.partition_page.borrow_mut() = Some(part_pg.clone());
         *imp.users_page.borrow_mut() = Some(users_pg.clone());
@@ -329,6 +345,7 @@ impl InstallerWindow {
 
             imp.step_rows.borrow_mut().push(row);
             imp.step_icons.borrow_mut().push(ico);
+            imp.step_labels.borrow_mut().push(lbl);
             imp.steps.borrow_mut().push(entry);
         };
 
@@ -389,13 +406,17 @@ impl InstallerWindow {
                 "partition" => {
                     let pg_c = part_pg.clone();
                     let st_c = Rc::clone(state);
+                    let pg_enter = part_pg.clone();
+                    let st_enter = Rc::clone(state);
                     register_step(StepEntry {
                         key: "partition".into(),
                         title: core_step_title("partition"),
                         widget: part_pg.clone().upcast(),
                         focus_target: part_pg.focus_target(),
                         validate: Some(Rc::new(move || pg_c.validate(&st_c))),
-                        on_enter: None,
+                        on_enter: Some(Rc::new(move || {
+                            pg_enter.refresh_for_bootloader(&st_enter);
+                        })),
                     });
                 }
                 "users" => {
@@ -526,6 +547,109 @@ impl InstallerWindow {
         self.add_controller(ctrl);
     }
 
+    fn apply_translations(&self, state: &SharedState) {
+        let imp = self.imp();
+        let dir = if crate::is_persian() {
+            gtk4::TextDirection::Rtl
+        } else {
+            gtk4::TextDirection::Ltr
+        };
+        self.set_direction(dir);
+        imp.split_view.set_direction(dir);
+        imp.main_stack.set_direction(dir);
+
+        let (branding, probe, cfg, online) = {
+            let st = state.borrow();
+            (
+                st.branding.clone(),
+                st.probe.clone(),
+                st.cfg.clone(),
+                st.request.parch.online_mode,
+            )
+        };
+
+        let win_title = if crate::is_persian() {
+            crate::tr_args("window-title-distro", &[("distro", &branding.distro_label)])
+        } else {
+            branding.window_title.clone()
+        };
+        self.set_title(Some(&win_title));
+        imp.sidebar_sub_label
+            .set_text(&crate::tr("system-installer"));
+        imp.sidebar_steps_heading
+            .set_text(&crate::tr("sidebar-steps-heading"));
+        imp.dry_run_badge.set_text(&crate::tr("dry-run-badge"));
+        imp.sidebar_toggle
+            .set_tooltip_text(Some(&crate::tr("sidebar-toggle-tip")));
+        imp.cancel_btn.set_label(&crate::tr("button-cancel"));
+        imp.back_btn.set_label(&crate::tr("button-back"));
+
+        {
+            let mut steps = imp.steps.borrow_mut();
+            let labels = imp.step_labels.borrow();
+            for (i, step) in steps.iter_mut().enumerate() {
+                if matches!(
+                    step.key.as_str(),
+                    "welcome"
+                        | "locale"
+                        | "keyboard"
+                        | "parch_settings"
+                        | "partition"
+                        | "users"
+                        | "summary"
+                        | "install"
+                        | "finished"
+                ) {
+                    step.title = core_step_title(&step.key);
+                    if let Some(lbl) = labels.get(i) {
+                        lbl.set_text(&step.title);
+                    }
+                }
+            }
+        }
+
+        if self.current_step_key() == "summary" {
+            imp.next_btn.set_label(&crate::tr("button-install-now"));
+        } else {
+            imp.next_btn.set_label(&crate::tr("button-next"));
+        }
+
+        if let Some(ref wp) = *imp.welcome_page.borrow() {
+            wp.apply_translations(&branding);
+            wp.update_probe(&probe, &cfg, online);
+        }
+        if let Some(ref lp) = *imp.locale_page.borrow() {
+            lp.apply_translations();
+        }
+        if let Some(ref kp) = *imp.keyboard_page.borrow() {
+            kp.apply_translations();
+        }
+        if let Some(ref psp) = *imp.parch_page.borrow() {
+            psp.apply_translations(state);
+        }
+        if let Some(ref pp) = *imp.partition_page.borrow() {
+            pp.apply_translations(state);
+        }
+        if let Some(ref up) = *imp.users_page.borrow() {
+            up.apply_translations(state);
+        }
+        if let Some(ref sp) = *imp.summary_page.borrow() {
+            sp.apply_translations(&branding);
+            let st = state.borrow();
+            sp.refresh(
+                &st,
+                &imp.choice_plugins.borrow(),
+                &imp.script_plugins.borrow(),
+            );
+        }
+        if let Some(ref ip) = *imp.install_page.borrow() {
+            ip.apply_translations();
+        }
+        if let Some(ref fp) = *imp.finished_page.borrow() {
+            fp.apply_translations(&branding);
+        }
+    }
+
     fn refresh_all_probe_ui(&self, state: &SharedState) {
         {
             let st = state.borrow();
@@ -574,7 +698,7 @@ impl InstallerWindow {
                     }
                 }
                 obj_c.refresh_all_probe_ui(&st_c);
-                let toast = adw::Toast::new("System checks and disks refreshed.");
+                let toast = adw::Toast::new(&crate::tr("recheck-toast"));
                 toast.set_timeout(3);
                 obj_c.imp().toast_overlay.add_toast(toast);
                 return glib::ControlFlow::Break;
@@ -587,7 +711,7 @@ impl InstallerWindow {
         let Some(ref upg) = *self.imp().users_page.borrow() else {
             return;
         };
-        upg.set_scanning_busy(true, "Scanning disks for existing accounts...");
+        upg.set_scanning_busy(true, &crate::tr("users-scanning"));
 
         let st = state.borrow();
         let disks = st.probe.disks.clone();
@@ -626,9 +750,9 @@ impl InstallerWindow {
         glib::timeout_add_local(Duration::from_millis(60), move || {
             if let Ok(found) = rx.try_recv() {
                 let msg = if found.is_empty() {
-                    "No importable user accounts found.".to_string()
+                    crate::tr("users-none-found")
                 } else {
-                    format!("Found {} account(s) available for migration.", found.len())
+                    crate::tr_args("users-found-count", &[("count", &found.len().to_string())])
                 };
                 upg_c.set_scanning_busy(false, &msg);
                 upg_c.set_candidates(found, &st_c);
@@ -644,7 +768,7 @@ impl InstallerWindow {
         self.imp().toast_overlay.add_toast(toast);
         announce_text(
             &*self.imp().toast_overlay,
-            &format!("Error: {message}"),
+            &crate::tr_args("error-prefix", &[("msg", message)]),
             true,
         );
     }

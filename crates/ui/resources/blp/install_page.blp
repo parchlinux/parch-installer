@@ -37,7 +37,7 @@ template $ParchInstallPage : Adw.Bin {
             styles ["page-title"]
           }
 
-          Label {
+          Label subtitle_label {
             label: "Please wait while files, packages, drivers, and boot configuration are written to disk.";
             xalign: 0;
             wrap: true;
@@ -108,7 +108,7 @@ template $ParchInstallPage : Adw.Bin {
           }
         }
 
-        Expander {
+        Expander log_expander {
           label: "Installation Details and Live Log";
           expanded: false;
 

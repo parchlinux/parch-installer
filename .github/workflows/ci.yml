@@ -26,4 +26,6 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes blueprint-compiler libadwaita-1-dev libgtk-4-dev mold pkg-config
-      - run: cargo clippy --workspace -- -D warnings
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace

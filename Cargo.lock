@@ -803,7 +803,6 @@ dependencies = [
  "nix",
  "serde",
  "serde_json",
- "thiserror",
  "toml 0.8.23",
  "tracing",
 ]

@@ -86,6 +86,34 @@ impl BootloaderBackend {
     }
 }
 
+/// Target firmware architecture for GRUB installation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum GrubMode {
+    #[default]
+    Auto,
+    Uefi,
+    Bios,
+}
+
+impl GrubMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Uefi => "uefi",
+            Self::Bios => "bios",
+        }
+    }
+
+    pub fn effective_is_uefi(self, host_is_uefi: bool) -> bool {
+        match self {
+            Self::Auto => host_is_uefi,
+            Self::Uefi => true,
+            Self::Bios => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum RtcMode {
@@ -522,6 +550,8 @@ pub struct ParchSettings {
     #[serde(default)]
     pub bootloader: BootloaderBackend,
     #[serde(default)]
+    pub grub_mode: GrubMode,
+    #[serde(default)]
     pub enable_migration: bool,
     #[serde(default)]
     pub migration_candidate: Option<MigrationCandidate>,
@@ -549,6 +579,7 @@ impl Default for ParchSettings {
             online_mode: false,
             get_latest_packages: true,
             bootloader: BootloaderBackend::Refind,
+            grub_mode: GrubMode::Auto,
             enable_migration: false,
             migration_candidate: None,
             migration_items: Vec::new(),
@@ -557,6 +588,17 @@ impl Default for ParchSettings {
             battery_guard: false,
             battery_limit: 80,
             enable_zram: true,
+        }
+    }
+}
+
+impl ParchSettings {
+    /// Resolves whether the installed system will boot in UEFI (`true`) or Legacy BIOS (`false`) mode.
+    pub fn effective_target_uefi(&self, probe: &SystemProbe) -> bool {
+        match self.bootloader {
+            BootloaderBackend::Refind if probe.is_uefi => true,
+            BootloaderBackend::Refind => self.grub_mode.effective_is_uefi(false),
+            BootloaderBackend::Grub => self.grub_mode.effective_is_uefi(probe.is_uefi),
         }
     }
 }

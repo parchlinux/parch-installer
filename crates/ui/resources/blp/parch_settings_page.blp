@@ -38,7 +38,7 @@ template $ParchSettingsPage : Adw.Bin {
             styles ["page-title"]
           }
 
-          Label {
+          Label subtitle_label {
             label: "Configure Online Mode, package updates, NVIDIA drivers, and hardware tuning.";
             xalign: 0;
             wrap: true;
@@ -46,7 +46,7 @@ template $ParchSettingsPage : Adw.Bin {
           }
         }
 
-        Adw.PreferencesGroup {
+        Adw.PreferencesGroup online_group {
           title: "Online Mode and Package Sources";
           description: "Online Mode unlocks repository updates and online NVIDIA drivers when internet is available.";
 
@@ -79,6 +79,12 @@ template $ParchSettingsPage : Adw.Bin {
           Adw.ComboRow bootloader_row {
             title: "Bootloader Backend";
           }
+
+          Adw.ComboRow grub_mode_row {
+            title: "GRUB Boot Mode";
+            subtitle: "Choose UEFI (x86_64-efi) or Legacy BIOS (i386-pc) target firmware.";
+            visible: false;
+          }
         }
 
         Adw.PreferencesGroup migration_group {
@@ -101,7 +107,7 @@ template $ParchSettingsPage : Adw.Bin {
           }
         }
 
-        Adw.PreferencesGroup {
+        Adw.PreferencesGroup clock_group {
           title: "Hardware Clock";
           description: "Windows stores the hardware clock in local time, while Parch Linux uses UTC. Automatic keeps both systems' clocks correct on dual-boot machines.";
 
@@ -140,7 +146,7 @@ template $ParchSettingsPage : Adw.Bin {
           }
         }
 
-        Adw.PreferencesGroup {
+        Adw.PreferencesGroup general_group {
           title: "General and Performance";
 
           Adw.SwitchRow hidpi_row {

@@ -38,7 +38,7 @@ template $ParchUsersPage : Adw.Bin {
             styles ["page-title"]
           }
 
-          Label {
+          Label subtitle_label {
             label: "Create your administrator account (sudo enabled, root account locked by default).";
             xalign: 0;
             wrap: true;
@@ -46,7 +46,7 @@ template $ParchUsersPage : Adw.Bin {
           }
         }
 
-        Adw.PreferencesGroup {
+        Adw.PreferencesGroup account_group {
           title: "Account Details";
 
           Adw.EntryRow full_name_row {

@@ -1,6 +1,6 @@
 pkgname=parch-installer
 pkgver=0.1.0
-pkgrel=14
+pkgrel=19
 pkgdesc="Native Rust GTK4/libadwaita system installer for Parch Linux"
 arch=('x86_64')
 url="https://parchlinux.com"
@@ -14,8 +14,6 @@ depends=(
   'dosfstools'
   'e2fsprogs'
   'gptfdisk'
-  'grub'
-  'refind'
   'efibootmgr'
   'os-prober'
   'parted'
@@ -33,6 +31,8 @@ makedepends=(
   'mold'
 )
 optdepends=(
+  'grub: GRUB bootloader installation support'
+  'refind: rEFInd EFI boot manager installation support'
   'ntfs-3g: NTFS resize probe improvements for Windows Dual-Boot'
 )
 backup=('etc/parch-installer/config.toml')

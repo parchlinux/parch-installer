@@ -34,9 +34,15 @@ mod locale_imp {
         #[template_child]
         pub title_label: TemplateChild<gtk4::Label>,
         #[template_child]
+        pub subtitle_label: TemplateChild<gtk4::Label>,
+        #[template_child]
+        pub locale_group: TemplateChild<adw::PreferencesGroup>,
+        #[template_child]
         pub locale_row: TemplateChild<adw::ComboRow>,
         #[template_child]
         pub live_clock_row: TemplateChild<adw::ActionRow>,
+        #[template_child]
+        pub tz_group: TemplateChild<adw::PreferencesGroup>,
         #[template_child]
         pub search_entry: TemplateChild<gtk4::SearchEntry>,
         #[template_child]
@@ -182,7 +188,21 @@ impl LocalePage {
             });
         }
 
+        obj.apply_translations();
         obj
+    }
+
+    pub fn apply_translations(&self) {
+        let imp = self.imp();
+        imp.title_label.set_text(&crate::tr("locale-page-title"));
+        imp.subtitle_label
+            .set_text(&crate::tr("locale-page-subtitle"));
+        imp.locale_group.set_title(&crate::tr("locale-group-title"));
+        imp.locale_row.set_title(&crate::tr("locale-row-title"));
+        imp.live_clock_row.set_title(&crate::tr("live-clock-title"));
+        imp.tz_group.set_title(&crate::tr("tz-group-title"));
+        imp.search_entry
+            .set_placeholder_text(Some(&crate::tr("tz-search-placeholder")));
     }
 
     pub fn focus_target(&self) -> gtk4::Widget {
@@ -199,9 +219,15 @@ mod kb_imp {
         #[template_child]
         pub title_label: TemplateChild<gtk4::Label>,
         #[template_child]
+        pub subtitle_label: TemplateChild<gtk4::Label>,
+        #[template_child]
+        pub layout_group: TemplateChild<adw::PreferencesGroup>,
+        #[template_child]
         pub search_entry: TemplateChild<gtk4::SearchEntry>,
         #[template_child]
         pub kb_list: TemplateChild<gtk4::ListBox>,
+        #[template_child]
+        pub variant_group: TemplateChild<adw::PreferencesGroup>,
         #[template_child]
         pub active_xkb_row: TemplateChild<adw::ActionRow>,
         #[template_child]
@@ -318,7 +344,22 @@ impl KeyboardPage {
             });
         }
 
+        obj.apply_translations();
         obj
+    }
+
+    pub fn apply_translations(&self) {
+        let imp = self.imp();
+        imp.title_label.set_text(&crate::tr("kb-page-title"));
+        imp.subtitle_label.set_text(&crate::tr("kb-page-subtitle"));
+        imp.layout_group.set_title(&crate::tr("kb-layout-group"));
+        imp.search_entry
+            .set_placeholder_text(Some(&crate::tr("kb-search-placeholder")));
+        imp.variant_group.set_title(&crate::tr("kb-variant-group"));
+        imp.active_xkb_row
+            .set_title(&crate::tr("kb-selected-title"));
+        imp.variant_row.set_title(&crate::tr("kb-variant-title"));
+        imp.test_row.set_title(&crate::tr("kb-test-title"));
     }
 
     pub fn focus_target(&self) -> gtk4::Widget {

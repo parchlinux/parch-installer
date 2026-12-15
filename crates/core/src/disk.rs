@@ -620,12 +620,12 @@ fn wipe_and_partition_disk(
     ctx: &MountContext,
     disk_path: &str,
     probe: &SystemProbe,
-    efi_size_mib: u64,
+    efi_size_mib: Option<u64>,
     swap_part_mib: Option<u64>,
     root_for_sep_home_mib: Option<u64>,
     ssd: bool,
 ) -> Result<(String, String, String, String)> {
-    let efi_req = if probe.is_uefi { efi_size_mib } else { 0 };
+    let efi_req = efi_size_mib.unwrap_or(0);
     let sw_req = swap_part_mib.unwrap_or(0);
     let min_req = match root_for_sep_home_mib {
         Some(r_mib) => efi_req + sw_req + r_mib + 4096,
@@ -652,75 +652,78 @@ fn wipe_and_partition_disk(
         let _ = ctx.run("blkdiscard", &["-f", disk_path], None, false);
     }
 
-    let (script, efi_part, swap_part, root_part, home_part) =
-        match (probe.is_uefi, swap_part_mib, root_for_sep_home_mib) {
-            (true, Some(sw_mib), Some(root_mib)) => (
-                format!(
-                    "label: gpt\nsize={efi_size_mib}MiB, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name=\"EFI\"\nsize={sw_mib}MiB, type=0657FD6D-A4AB-43C4-84E5-0933C84B4F4F, name=\"ParchSwap\"\nsize={root_mib}MiB, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name=\"ParchLinux\"\ntype=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name=\"ParchHome\"\n"
-                ),
-                partition_path(disk_path, 1),
-                partition_path(disk_path, 2),
-                partition_path(disk_path, 3),
-                partition_path(disk_path, 4),
+    let (script, efi_part, swap_part, root_part, home_part) = match (
+        efi_size_mib,
+        swap_part_mib,
+        root_for_sep_home_mib,
+    ) {
+        (Some(efi_mib), Some(sw_mib), Some(root_mib)) => (
+            format!(
+                "label: gpt\nsize={efi_mib}MiB, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name=\"EFI\"\nsize={sw_mib}MiB, type=0657FD6D-A4AB-43C4-84E5-0933C84B4F4F, name=\"ParchSwap\"\nsize={root_mib}MiB, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name=\"ParchLinux\"\ntype=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name=\"ParchHome\"\n"
             ),
-            (true, None, Some(root_mib)) => (
-                format!(
-                    "label: gpt\nsize={efi_size_mib}MiB, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name=\"EFI\"\nsize={root_mib}MiB, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name=\"ParchLinux\"\ntype=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name=\"ParchHome\"\n"
-                ),
-                partition_path(disk_path, 1),
-                String::new(),
-                partition_path(disk_path, 2),
-                partition_path(disk_path, 3),
+            partition_path(disk_path, 1),
+            partition_path(disk_path, 2),
+            partition_path(disk_path, 3),
+            partition_path(disk_path, 4),
+        ),
+        (Some(efi_mib), None, Some(root_mib)) => (
+            format!(
+                "label: gpt\nsize={efi_mib}MiB, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name=\"EFI\"\nsize={root_mib}MiB, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name=\"ParchLinux\"\ntype=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name=\"ParchHome\"\n"
             ),
-            (false, Some(sw_mib), Some(root_mib)) => (
-                format!(
-                    "label: dos\nsize={sw_mib}MiB, type=82\nsize={root_mib}MiB, type=83, bootable\ntype=83\n"
-                ),
-                String::new(),
-                partition_path(disk_path, 1),
-                partition_path(disk_path, 2),
-                partition_path(disk_path, 3),
+            partition_path(disk_path, 1),
+            String::new(),
+            partition_path(disk_path, 2),
+            partition_path(disk_path, 3),
+        ),
+        (None, Some(sw_mib), Some(root_mib)) => (
+            format!(
+                "label: dos\nsize={sw_mib}MiB, type=82\nsize={root_mib}MiB, type=83, bootable\ntype=83\n"
             ),
-            (false, None, Some(root_mib)) => (
-                format!("label: dos\nsize={root_mib}MiB, type=83, bootable\ntype=83\n"),
-                String::new(),
-                String::new(),
-                partition_path(disk_path, 1),
-                partition_path(disk_path, 2),
+            String::new(),
+            partition_path(disk_path, 1),
+            partition_path(disk_path, 2),
+            partition_path(disk_path, 3),
+        ),
+        (None, None, Some(root_mib)) => (
+            format!("label: dos\nsize={root_mib}MiB, type=83, bootable\ntype=83\n"),
+            String::new(),
+            String::new(),
+            partition_path(disk_path, 1),
+            partition_path(disk_path, 2),
+        ),
+        (Some(efi_mib), Some(sw_mib), None) => (
+            format!(
+                "label: gpt\nsize={efi_mib}MiB, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name=\"EFI\"\nsize={sw_mib}MiB, type=0657FD6D-A4AB-43C4-84E5-0933C84B4F4F, name=\"ParchSwap\"\ntype=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name=\"ParchLinux\"\n"
             ),
-            (true, Some(sw_mib), None) => (
-                format!(
-                    "label: gpt\nsize={efi_size_mib}MiB, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name=\"EFI\"\nsize={sw_mib}MiB, type=0657FD6D-A4AB-43C4-84E5-0933C84B4F4F, name=\"ParchSwap\"\ntype=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name=\"ParchLinux\"\n"
-                ),
-                partition_path(disk_path, 1),
-                partition_path(disk_path, 2),
-                partition_path(disk_path, 3),
-                String::new(),
+            partition_path(disk_path, 1),
+            partition_path(disk_path, 2),
+            partition_path(disk_path, 3),
+            String::new(),
+        ),
+        (Some(efi_mib), None, None) => (
+            format!(
+                "label: gpt\nsize={efi_mib}MiB, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name=\"EFI\"\ntype=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name=\"ParchLinux\"\n"
             ),
-            (true, None, None) => (
-                format!(
-                    "label: gpt\nsize={efi_size_mib}MiB, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name=\"EFI\"\ntype=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name=\"ParchLinux\"\n"
-                ),
-                partition_path(disk_path, 1),
-                String::new(),
-                partition_path(disk_path, 2),
-                String::new(),
-            ),
-            (false, Some(sw_mib), None) => (
-                format!("label: dos\nsize={sw_mib}MiB, type=82\ntype=83, bootable\n"),
-                String::new(),
-                partition_path(disk_path, 1),
-                partition_path(disk_path, 2),
-                String::new(),
-            ),
-            (false, None, None) => (
-                "label: dos\ntype=83, bootable\n".to_string(),
-                String::new(),
-                String::new(),
-                partition_path(disk_path, 1),
-                String::new(),
-            ),
-        };
+            partition_path(disk_path, 1),
+            String::new(),
+            partition_path(disk_path, 2),
+            String::new(),
+        ),
+        (None, Some(sw_mib), None) => (
+            format!("label: dos\nsize={sw_mib}MiB, type=82\ntype=83, bootable\n"),
+            String::new(),
+            partition_path(disk_path, 1),
+            partition_path(disk_path, 2),
+            String::new(),
+        ),
+        (None, None, None) => (
+            "label: dos\ntype=83, bootable\n".to_string(),
+            String::new(),
+            String::new(),
+            partition_path(disk_path, 1),
+            String::new(),
+        ),
+    };
 
     ctx.run(
         "sfdisk",
@@ -1351,6 +1354,7 @@ pub fn prepare_storage(
 ) -> Result<PreparedTarget> {
     let plan: &StoragePlan = &request.storage;
     let efi_size_mib = get_u64(cfg, "partition", "efi_size_mib", 512);
+    let target_uefi = request.parch.effective_target_uefi(probe);
 
     let mut prepared = PreparedTarget {
         target_root: ctx.target_root.clone(),
@@ -1387,7 +1391,7 @@ pub fn prepare_storage(
             if need_lvm {
                 let disk_mib = probe_disk_size_mib(&plan.target_disk, probe);
                 let sw_req = if want_swap_part { swap_part_mib } else { 0 };
-                let min_req = (if probe.is_uefi { efi_size_mib } else { 0 })
+                let min_req = (if target_uefi { efi_size_mib } else { 0 })
                     + sw_req
                     + if want_sep_home {
                         sep_root_mib + 4096
@@ -1414,7 +1418,7 @@ pub fn prepare_storage(
                 ctx,
                 &plan.target_disk,
                 probe,
-                efi_size_mib,
+                target_uefi.then_some(efi_size_mib),
                 physical_swap_mib,
                 physical_root_for_home,
                 ssd,
@@ -1973,7 +1977,15 @@ pub fn render_fstab(prepared: &PreparedTarget, dry_run: bool) -> String {
     }
     if !prepared.boot_partition.is_empty() {
         let u = blkid_uuid(&prepared.boot_partition, dry_run);
-        lines.push(format!("UUID={u} /boot ext4 defaults,noatime 0 2"));
+        let bfs = {
+            let detected = blkid_fstype(&prepared.boot_partition, dry_run);
+            if matches!(detected.as_str(), "btrfs" | "xfs" | "vfat") {
+                detected
+            } else {
+                "ext4".to_string()
+            }
+        };
+        lines.push(format!("UUID={u} /boot {bfs} defaults,noatime 0 2"));
     }
     if !prepared.efi_partition.is_empty() {
         let u = blkid_uuid(&prepared.efi_partition, dry_run);

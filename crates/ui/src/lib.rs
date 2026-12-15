@@ -3,7 +3,9 @@ pub mod window;
 
 mod localization;
 
-pub use localization::{set_language, set_language_from_environment, tr, tr_args};
+pub use localization::{
+    is_persian, set_language, set_language_from_environment, toggle_language, tr, tr_args,
+};
 pub use parch_installer_utils::{format_gib, format_mib};
 
 use gtk4::prelude::*;

@@ -13,6 +13,7 @@ thread_local! {
 }
 
 struct Localizer {
+    locale_code: &'static str,
     bundle: FluentBundle<FluentResource>,
 }
 
@@ -25,17 +26,19 @@ impl Localizer {
             .replace('_', "-");
         let requested: LanguageIdentifier = normalized.parse().unwrap_or_else(|_| langid!("en-US"));
         let is_persian = requested.language.as_str() == "fa";
-        let (locale, source) = if is_persian {
-            (langid!("fa-IR"), FA_IR)
+        let (locale_code, locale, source) = if is_persian {
+            ("fa-IR", langid!("fa-IR"), FA_IR)
         } else {
-            (langid!("en-US"), EN_US)
+            ("en-US", langid!("en-US"), EN_US)
         };
 
-        gtk4::Widget::set_default_direction(if is_persian {
-            gtk4::TextDirection::Rtl
-        } else {
-            gtk4::TextDirection::Ltr
-        });
+        if gtk4::is_initialized() {
+            gtk4::Widget::set_default_direction(if is_persian {
+                gtk4::TextDirection::Rtl
+            } else {
+                gtk4::TextDirection::Ltr
+            });
+        }
 
         let mut bundle = FluentBundle::new(vec![locale]);
         match FluentResource::try_new(source.to_owned()) {
@@ -48,7 +51,10 @@ impl Localizer {
                 tracing::error!(?errors, "failed to parse Fluent messages");
             }
         }
-        Self { bundle }
+        Self {
+            locale_code,
+            bundle,
+        }
     }
 
     fn text(&self, id: &str, values: &[(&str, &str)]) -> String {
@@ -85,6 +91,18 @@ pub fn set_language(locale: &str) {
     LOCALIZER.with(|localizer| *localizer.borrow_mut() = Localizer::new(locale));
 }
 
+/// Returns `true` when Persian (`fa-IR`) is currently selected.
+pub fn is_persian() -> bool {
+    LOCALIZER.with(|localizer| localizer.borrow().locale_code == "fa-IR")
+}
+
+/// Toggles between English (`en-US`) and Persian (`fa-IR`) and returns `true` if Persian is active.
+pub fn toggle_language() -> bool {
+    let target = if is_persian() { "en-US" } else { "fa-IR" };
+    set_language(target);
+    is_persian()
+}
+
 /// Formats a Fluent message, returning its identifier if no translation exists.
 pub fn tr(id: &str) -> String {
     LOCALIZER.with(|localizer| localizer.borrow().text(id, &[]))
@@ -93,4 +111,62 @@ pub fn tr(id: &str) -> String {
 /// Formats a Fluent message with named string substitutions.
 pub fn tr_args(id: &str, values: &[(&str, &str)]) -> String {
     LOCALIZER.with(|localizer| localizer.borrow().text(id, values))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toggle_and_all_keys_present() {
+        set_language("en-US");
+        assert!(!is_persian());
+        assert_eq!(tr("step-welcome"), "Welcome");
+        assert_eq!(tr("lang-switch-label"), "فارسی");
+
+        assert!(toggle_language());
+        assert!(is_persian());
+        assert_eq!(tr("step-welcome"), "خوش\u{200c}آمدید");
+        assert_eq!(tr("lang-switch-label"), "English");
+        assert_ne!(tr("settings-grub-mode"), "settings-grub-mode");
+        assert_ne!(tr("mig-item-documents"), "mig-item-documents");
+        assert_ne!(tr("install-phase-0"), "install-phase-0");
+        assert!(
+            tr_args("finished-title-distro", &[("distro", "Parch Linux")]).contains("Parch Linux")
+        );
+
+        // Verify both Fluent files parse cleanly and fa-IR covers every key in en-US
+        let en_res = match FluentResource::try_new(EN_US.to_owned()) {
+            Ok(r) => r,
+            Err((_, errs)) => panic!("en-US.ftl parse failed: {errs:?}"),
+        };
+        let fa_res = match FluentResource::try_new(FA_IR.to_owned()) {
+            Ok(r) => r,
+            Err((_, errs)) => panic!("fa-IR.ftl parse failed: {errs:?}"),
+        };
+
+        let mut en_bundle = FluentBundle::new(vec![langid!("en-US")]);
+        assert!(en_bundle.add_resource(en_res).is_ok());
+
+        let mut fa_bundle = FluentBundle::new(vec![langid!("fa-IR")]);
+        assert!(fa_bundle.add_resource(fa_res).is_ok());
+
+        for line in EN_US.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            if let Some((key, _)) = trimmed.split_once('=') {
+                let id = key.trim();
+                assert!(
+                    fa_bundle.get_message(id).is_some(),
+                    "missing Persian translation key: {id}"
+                );
+            }
+        }
+
+        // Restore default English for any other tests on the same thread
+        set_language("en-US");
+        assert!(!is_persian());
+    }
 }

@@ -38,7 +38,7 @@ template $ParchKeyboardPage : Adw.Bin {
             styles ["page-title"]
           }
 
-          Label {
+          Label subtitle_label {
             label: "Select your keyboard layout and verify keys in the test box below.";
             xalign: 0;
             wrap: true;
@@ -46,7 +46,7 @@ template $ParchKeyboardPage : Adw.Bin {
           }
         }
 
-        Adw.PreferencesGroup {
+        Adw.PreferencesGroup layout_group {
           title: "Layout Selection";
 
           SearchEntry search_entry {
@@ -73,7 +73,7 @@ template $ParchKeyboardPage : Adw.Bin {
           }
         }
 
-        Adw.PreferencesGroup {
+        Adw.PreferencesGroup variant_group {
           title: "Variant and Test";
 
           Adw.ActionRow active_xkb_row {
