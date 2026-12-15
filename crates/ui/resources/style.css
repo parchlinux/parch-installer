@@ -261,3 +261,27 @@ scale:focus-visible {
   outline: 2px solid @accent_color;
   outline-offset: 2px;
 }
+
+
+levelbar.pw-level-strong block.filled  { 
+  background-color: #3584e4;
+  background-image: none;
+}
+
+/* Good - green background */
+levelbar.pw-level-good block.filled  { 
+  background-color: #2ec27e;
+  background-image: none;
+}
+
+/* Fair – yellowish background */
+levelbar.pw-level-fair block.filled {
+  background-color: #e5a50a;   /* or any orange/yellow */
+  background-image: none;
+}
+
+/* Weak – red background */
+levelbar.pw-level-weak block.filled {
+  background-color: #e74c3c;   /* bright red */
+  background-image: none;
+}
