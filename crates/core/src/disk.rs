@@ -8,8 +8,8 @@ use toml::Value;
 
 use crate::config::get_u64;
 use crate::model::{
-    FilesystemType, InstallRequest, PartitionMode, PartitionOpKind, PartitionOperation,
-    StoragePlan, SwapMode, SystemProbe,
+    FilesystemType, InstallRequest, ManualLvmOp, ManualRaidOp, PartitionMode, PartitionOpKind,
+    PartitionOperation, RaidLevel, StoragePlan, SwapMode, SystemProbe,
 };
 
 pub fn partition_path(disk_path: &str, number: u32) -> String {
@@ -97,6 +97,11 @@ pub struct PreparedTarget {
     pub luks_mapper_name: String,
     pub luks_backing_partition: String,
     pub lvm_vg_name: String,
+    pub lvm_root_lv: String,
+    pub lvm_swap_lv: String,
+    pub raid_devices: Vec<String>,
+    pub raid_member_disks: Vec<String>,
+    pub secondary_efi_partitions: Vec<String>,
 }
 
 pub struct CmdOutput {
@@ -105,7 +110,7 @@ pub struct CmdOutput {
     pub stderr: String,
 }
 
-/// Manages mounts, swap, LVM, and LUKS teardown deterministically even on early error via Drop.
+/// Manages mounts, swap, LVM, LUKS, and mdadm RAID teardown deterministically even on early error via Drop.
 pub struct MountContext {
     pub target_root: PathBuf,
     pub dry_run: bool,
@@ -114,6 +119,7 @@ pub struct MountContext {
     swaps: Vec<String>,
     lvm_vgs: Vec<String>,
     luks: Vec<String>,
+    md_arrays: Vec<String>,
 }
 
 impl MountContext {
@@ -129,6 +135,7 @@ impl MountContext {
             swaps: Vec::new(),
             lvm_vgs: Vec::new(),
             luks: Vec::new(),
+            md_arrays: Vec::new(),
         }
     }
 
@@ -256,13 +263,20 @@ impl MountContext {
         self.luks.push(mapper.to_string());
     }
 
+    pub fn track_md_array(&mut self, md_dev: &str) {
+        self.md_arrays.push(md_dev.to_string());
+    }
+
     pub fn cleanup(&mut self) {
         let swaps: Vec<String> = self.swaps.drain(..).rev().collect();
         for sw in swaps {
             let _ = self.run("swapoff", &[&sw], None, false);
         }
         if !self.dry_run
-            && (!self.mounts.is_empty() || !self.lvm_vgs.is_empty() || !self.luks.is_empty())
+            && (!self.mounts.is_empty()
+                || !self.lvm_vgs.is_empty()
+                || !self.luks.is_empty()
+                || !self.md_arrays.is_empty())
         {
             let _ = self.run("sync", &[], None, false);
         }
@@ -276,7 +290,8 @@ impl MountContext {
         }
         let lvm_vgs: Vec<String> = self.lvm_vgs.drain(..).rev().collect();
         let luks: Vec<String> = self.luks.drain(..).rev().collect();
-        if (!lvm_vgs.is_empty() || !luks.is_empty()) && !self.dry_run {
+        let md_arrays: Vec<String> = self.md_arrays.drain(..).rev().collect();
+        if (!lvm_vgs.is_empty() || !luks.is_empty() || !md_arrays.is_empty()) && !self.dry_run {
             let _ = self.run("udevadm", &["settle"], None, false);
         }
         for vg in lvm_vgs {
@@ -284,6 +299,9 @@ impl MountContext {
         }
         for mapper in luks {
             let _ = self.run("cryptsetup", &["close", &mapper], None, false);
+        }
+        for md in md_arrays {
+            let _ = self.run("mdadm", &["--stop", &md], None, false);
         }
     }
 }
@@ -506,6 +524,8 @@ fn teardown_lsblk_node(
         if Path::new(&dev_path).exists() {
             let _ = ctx.run("dmsetup", &["remove", "-f", target], None, false);
         }
+    } else if dev_type.starts_with("raid") || name.starts_with("md") {
+        let _ = ctx.run("mdadm", &["--stop", &dev_path], None, false);
     }
 }
 
@@ -867,6 +887,337 @@ fn wipe_and_partition_disk(
         )?;
     }
     Ok((efi_part, boot_part, swap_part, root_part, home_part))
+}
+
+pub fn validate_lvm_vg_name(name: &str) -> Result<String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        bail!("LVM Volume Group name cannot be empty.");
+    }
+    if trimmed.len() > 64 {
+        bail!("LVM Volume Group name is too long (max 64 characters).");
+    }
+    if trimmed.starts_with('-') || trimmed.starts_with('.') {
+        bail!("LVM Volume Group name cannot start with '-' or '.'.");
+    }
+    if !trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    {
+        bail!(
+            "LVM Volume Group name '{trimmed}' may only contain ASCII letters, digits, '_', '-', and '.'."
+        );
+    }
+    if matches!(trimmed, "." | "..") {
+        bail!("Invalid LVM Volume Group name '{trimmed}'.");
+    }
+    Ok(trimmed.to_string())
+}
+
+pub fn validate_raid_plan(
+    raid_level: RaidLevel,
+    raid_disks: &[String],
+    probe: &SystemProbe,
+) -> Result<()> {
+    if raid_level == RaidLevel::None {
+        bail!("Please select a Software RAID level (RAID 0, 1, 5, 6, or 10).");
+    }
+    let min_disks = raid_level.min_disks();
+    let mut unique = BTreeSet::new();
+    for d in raid_disks {
+        let trimmed = d.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !unique.insert(trimmed.to_string()) {
+            bail!("Duplicate disk '{trimmed}' selected in Software RAID array.");
+        }
+        ensure_not_live_media(trimmed, probe)?;
+    }
+    if unique.len() < min_disks {
+        bail!(
+            "{} requires at least {min_disks} disks (selected: {}).",
+            raid_level.label(),
+            unique.len()
+        );
+    }
+    if raid_level == RaidLevel::Raid10 && unique.len() % 2 != 0 {
+        bail!(
+            "RAID 10 requires an even number of disks (selected: {}).",
+            unique.len()
+        );
+    }
+    Ok(())
+}
+
+fn sanitize_md_name(name: &str) -> String {
+    let clean: String = name
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+        .collect();
+    if clean.is_empty() {
+        "parch_root".to_string()
+    } else {
+        clean
+    }
+}
+
+fn wipe_and_partition_raid_disk(
+    ctx: &MountContext,
+    disk_path: &str,
+    efi_size_mib: Option<u64>,
+    boot_size_mib: Option<u64>,
+    ssd: bool,
+) -> Result<(String, String, String)> {
+    teardown_block_device(ctx, disk_path);
+    if !ctx.dry_run {
+        for p in list_disk_partitions_live(disk_path) {
+            let _ = ctx.run("mdadm", &["--zero-superblock", "--force", &p], None, false);
+            let _ = ctx.run("wipefs", &["-af", &p], None, false);
+        }
+    }
+    ctx.run("wipefs", &["-af", disk_path], None, true)?;
+    if ssd && which_exists("blkdiscard") {
+        let _ = ctx.run("blkdiscard", &["-f", disk_path], None, false);
+    }
+
+    // Linux RAID GPT type GUID: A19D880F-05FC-4D3B-A006-743F0F84911E
+    let (script, efi_part, boot_part, raid_part) = match (efi_size_mib, boot_size_mib) {
+        (Some(efi_mib), Some(boot_mib)) => (
+            format!(
+                "label: gpt\n\
+                 size={efi_mib}MiB, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name=\"EFI\"\n\
+                 size={boot_mib}MiB, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name=\"ParchBoot\"\n\
+                 type=A19D880F-05FC-4D3B-A006-743F0F84911E, name=\"ParchRAID\"\n"
+            ),
+            partition_path(disk_path, 1),
+            partition_path(disk_path, 2),
+            partition_path(disk_path, 3),
+        ),
+        (Some(efi_mib), None) => (
+            format!(
+                "label: gpt\n\
+                 size={efi_mib}MiB, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name=\"EFI\"\n\
+                 type=A19D880F-05FC-4D3B-A006-743F0F84911E, name=\"ParchRAID\"\n"
+            ),
+            partition_path(disk_path, 1),
+            String::new(),
+            partition_path(disk_path, 2),
+        ),
+        (None, Some(boot_mib)) => (
+            format!(
+                "label: dos\n\
+                 size={boot_mib}MiB, type=83, bootable\n\
+                 type=fd\n"
+            ),
+            String::new(),
+            partition_path(disk_path, 1),
+            partition_path(disk_path, 2),
+        ),
+        (None, None) => (
+            "label: dos\ntype=fd, bootable\n".to_string(),
+            String::new(),
+            String::new(),
+            partition_path(disk_path, 1),
+        ),
+    };
+
+    ctx.run(
+        "sfdisk",
+        &["--wipe", "always", disk_path],
+        Some(&script),
+        true,
+    )?;
+    let _ = ctx.run("partprobe", &[disk_path], None, false);
+    let _ = ctx.run("udevadm", &["settle"], None, false);
+
+    if !efi_part.is_empty() {
+        if !ctx.dry_run {
+            let _ = ctx.run("wipefs", &["-af", &efi_part], None, false);
+        }
+        ctx.run("mkfs.fat", &["-F32", "-n", "EFI", &efi_part], None, true)?;
+    }
+    if !boot_part.is_empty() {
+        if !ctx.dry_run {
+            let _ = ctx.run("wipefs", &["-af", &boot_part], None, false);
+        }
+        ctx.run(
+            "mkfs.ext4",
+            &["-F", "-L", "ParchBoot", &boot_part],
+            None,
+            true,
+        )?;
+    }
+    if !ctx.dry_run {
+        let _ = ctx.run(
+            "mdadm",
+            &["--zero-superblock", "--force", &raid_part],
+            None,
+            false,
+        );
+        let _ = ctx.run("wipefs", &["-af", &raid_part], None, false);
+    }
+    Ok((efi_part, boot_part, raid_part))
+}
+
+fn create_mdadm_array(
+    ctx: &mut MountContext,
+    array_name: &str,
+    level: RaidLevel,
+    members: &[String],
+) -> Result<String> {
+    let clean_name = sanitize_md_name(array_name);
+    let md_path = format!("/dev/md/{clean_name}");
+    if !ctx.dry_run && Path::new(&md_path).exists() {
+        let _ = ctx.run("mdadm", &["--stop", &md_path], None, false);
+    }
+    let level_s = level.as_mdadm_level().to_string();
+    let count_s = members.len().to_string();
+    let mut args = vec![
+        "--create",
+        "--verbose",
+        "--run",
+        "--metadata=1.2",
+        "--homehost=any",
+        "--level",
+        &level_s,
+        "--raid-devices",
+        &count_s,
+        "--name",
+        &clean_name,
+        &md_path,
+    ];
+    for m in members {
+        args.push(m.as_str());
+    }
+    ctx.run("mdadm", &args, None, true)?;
+    if !ctx.dry_run {
+        let _ = ctx.run("udevadm", &["settle"], None, false);
+    }
+    ctx.track_md_array(&md_path);
+    Ok(md_path)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn setup_lvm_layout(
+    ctx: &mut MountContext,
+    prepared: &mut PreparedTarget,
+    pv_device: &str,
+    vg_name: &str,
+    want_swap_part: bool,
+    swap_part_mib: u64,
+    swap_hibernate: bool,
+    want_sep_home: bool,
+    sep_root_mib: u64,
+) -> Result<String> {
+    let vg = validate_lvm_vg_name(vg_name)?;
+    if !ctx.dry_run {
+        let _ = ctx.run("vgchange", &["-an", &vg], None, false);
+    }
+    ctx.run("pvcreate", &["-ff", "-y", pv_device], None, true)?;
+    ctx.run("vgcreate", &["-y", &vg, pv_device], None, true)?;
+    ctx.track_lvm_vg(&vg);
+
+    if want_swap_part {
+        let lv_sz = format!("{swap_part_mib}M");
+        ctx.run(
+            "lvcreate",
+            &["-y", "-L", &lv_sz, "-n", "swap", &vg],
+            None,
+            true,
+        )?;
+    }
+    if want_sep_home {
+        let root_lv_sz = format!("{sep_root_mib}M");
+        ctx.run(
+            "lvcreate",
+            &["-y", "-L", &root_lv_sz, "-n", "root", &vg],
+            None,
+            true,
+        )?;
+        ctx.run(
+            "lvcreate",
+            &["-y", "-l", "100%FREE", "-n", "home", &vg],
+            None,
+            true,
+        )?;
+    } else {
+        ctx.run(
+            "lvcreate",
+            &["-y", "-l", "100%FREE", "-n", "root", &vg],
+            None,
+            true,
+        )?;
+    }
+    if !ctx.dry_run {
+        let _ = ctx.run("udevadm", &["settle"], None, false);
+    }
+    if want_swap_part {
+        let swap_lv = format!("/dev/{vg}/swap");
+        ctx.run("mkswap", &["-L", "ParchSwap", &swap_lv], None, true)?;
+        let _ = ctx.run("swapon", &[&swap_lv], None, false);
+        ctx.track_swap(&swap_lv);
+        prepared.swap_partition = swap_lv.clone();
+        prepared.lvm_swap_lv = swap_lv.clone();
+        if swap_hibernate {
+            prepared.resume_uuid = blkid_uuid(&swap_lv, ctx.dry_run);
+        }
+    }
+    if want_sep_home {
+        let home_lv = format!("/dev/{vg}/home");
+        ctx.run(
+            "mkfs.ext4",
+            &["-F", "-L", "ParchHome", &home_lv],
+            None,
+            true,
+        )?;
+        prepared.home_partition = home_lv;
+    }
+    let root_lv = format!("/dev/{vg}/root");
+    prepared.lvm_vg_name = vg;
+    prepared.lvm_root_lv = root_lv.clone();
+    Ok(root_lv)
+}
+
+pub fn write_mdadm_conf(prepared: &PreparedTarget, ctx: &MountContext) -> Result<()> {
+    if prepared.raid_devices.is_empty() {
+        return Ok(());
+    }
+    if ctx.dry_run {
+        ctx.log(&format!(
+            "[dry-run] Would generate /etc/mdadm.conf for arrays: {}",
+            prepared.raid_devices.join(", ")
+        ));
+        return Ok(());
+    }
+    let mut lines = vec![
+        "# Generated by parch-installer.".to_string(),
+        "DEVICE partitions".to_string(),
+    ];
+    for md in &prepared.raid_devices {
+        let out = ctx.run("mdadm", &["--detail", "--scan", md], None, false)?;
+        for line in out.stdout.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("ARRAY ") {
+                lines.push(trimmed.to_string());
+            }
+        }
+    }
+    if lines.len() <= 2 {
+        let scan = ctx.run("mdadm", &["--detail", "--scan"], None, false)?;
+        for line in scan.stdout.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("ARRAY ") {
+                lines.push(trimmed.to_string());
+            }
+        }
+    }
+    lines.push(String::new());
+    let etc_dir = prepared.target_root.join("etc");
+    fs::create_dir_all(&etc_dir)?;
+    fs::write(etc_dir.join("mdadm.conf"), lines.join("\n"))?;
+    Ok(())
 }
 
 fn format_and_mount_root(
@@ -1479,6 +1830,193 @@ pub fn apply_partition_operations(
     Ok(())
 }
 
+fn infer_lvm_vg_from_path(dev_path: &str, probe: &SystemProbe) -> Option<String> {
+    if let Some(lv) = probe.lvm_lvs.iter().find(|l| l.path == dev_path) {
+        return Some(lv.vg_name.clone());
+    }
+    if let Some(rest) = dev_path.strip_prefix("/dev/mapper/") {
+        if let Some((vg_raw, _lv_raw)) = rest.split_once('-') {
+            if !vg_raw.is_empty() {
+                return Some(vg_raw.replace("--", "-"));
+            }
+        }
+    }
+    if let Some(rest) = dev_path.strip_prefix("/dev/") {
+        if let Some((vg, lv)) = rest.split_once('/') {
+            if !vg.is_empty()
+                && !lv.is_empty()
+                && !matches!(vg, "md" | "mapper" | "disk" | "by-uuid")
+            {
+                return Some(vg.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn ensure_manual_device_not_live(dev_path: &str, probe: &SystemProbe) -> Result<()> {
+    let p_disk = parent_disk_path(dev_path);
+    ensure_not_live_media(&p_disk, probe)?;
+    if let Some(arr) = probe.raid_arrays.iter().find(|a| a.path == dev_path) {
+        for member in &arr.members {
+            ensure_not_live_media(&parent_disk_path(member), probe)?;
+        }
+    }
+    if let Some(vg_name) = infer_lvm_vg_from_path(dev_path, probe) {
+        if let Some(vg) = probe.lvm_vgs.iter().find(|v| v.name == vg_name) {
+            for pv in &vg.pvs {
+                ensure_not_live_media(&parent_disk_path(pv), probe)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn apply_manual_raid_and_lvm_ops(
+    raid_ops: &[ManualRaidOp],
+    lvm_ops: &[ManualLvmOp],
+    probe: &SystemProbe,
+    ctx: &mut MountContext,
+    prepared: &mut PreparedTarget,
+) -> Result<BTreeSet<String>> {
+    let mut formatted = BTreeSet::new();
+
+    if !raid_ops.is_empty() && !ctx.dry_run && !which_exists("mdadm") {
+        bail!("mdadm is required to execute manual Software RAID operations.");
+    }
+    if !lvm_ops.is_empty()
+        && !ctx.dry_run
+        && (!which_exists("pvcreate")
+            || !which_exists("vgcreate")
+            || !which_exists("lvcreate")
+            || !which_exists("vgchange"))
+    {
+        bail!("LVM2 tools (pvcreate/vgcreate/lvcreate/vgchange) are required to execute manual LVM operations.");
+    }
+
+    for op in raid_ops {
+        match op {
+            ManualRaidOp::Create {
+                name,
+                level,
+                members,
+            } => {
+                if *level == RaidLevel::None {
+                    bail!("Manual RAID create requires a valid RAID level.");
+                }
+                if members.len() < level.min_disks() {
+                    bail!(
+                        "{} requires at least {} member devices (got {}).",
+                        level.label(),
+                        level.min_disks(),
+                        members.len()
+                    );
+                }
+                for m in members {
+                    ensure_manual_device_not_live(m, probe)?;
+                    teardown_block_device(ctx, m);
+                    if !ctx.dry_run {
+                        let _ = ctx.run("mdadm", &["--zero-superblock", "--force", m], None, false);
+                        let _ = ctx.run("wipefs", &["-af", m], None, false);
+                    }
+                }
+                let md_dev = create_mdadm_array(ctx, name, *level, members)?;
+                if !prepared.raid_devices.contains(&md_dev) {
+                    prepared.raid_devices.push(md_dev);
+                }
+                for m in members {
+                    let pd = parent_disk_path(m);
+                    if !pd.is_empty() && !prepared.raid_member_disks.contains(&pd) {
+                        prepared.raid_member_disks.push(pd);
+                    }
+                }
+            }
+            ManualRaidOp::Stop { array_path } => {
+                ensure_manual_device_not_live(array_path, probe)?;
+                teardown_block_device(ctx, array_path);
+                ctx.run("mdadm", &["--stop", array_path], None, true)?;
+            }
+        }
+    }
+
+    for op in lvm_ops {
+        match op {
+            ManualLvmOp::PvCreate { device } => {
+                ensure_manual_device_not_live(device, probe)?;
+                teardown_block_device(ctx, device);
+                ctx.run("pvcreate", &["-ff", "-y", device], None, true)?;
+            }
+            ManualLvmOp::VgCreate { vg_name, pvs } => {
+                let vg = validate_lvm_vg_name(vg_name)?;
+                if pvs.is_empty() {
+                    bail!("VG '{vg}' requires at least one physical volume.");
+                }
+                for pv in pvs {
+                    ensure_manual_device_not_live(pv, probe)?;
+                    teardown_block_device(ctx, pv);
+                    ctx.run("pvcreate", &["-ff", "-y", pv], None, true)?;
+                }
+                let mut args = vec!["-y", vg.as_str()];
+                for pv in pvs {
+                    args.push(pv.as_str());
+                }
+                ctx.run("vgcreate", &args, None, true)?;
+                ctx.track_lvm_vg(&vg);
+            }
+            ManualLvmOp::VgExtend { vg_name, pv } => {
+                let vg = validate_lvm_vg_name(vg_name)?;
+                ensure_manual_device_not_live(pv, probe)?;
+                teardown_block_device(ctx, pv);
+                ctx.run("pvcreate", &["-ff", "-y", pv], None, true)?;
+                ctx.run("vgextend", &["-y", &vg, pv], None, true)?;
+            }
+            ManualLvmOp::LvCreate {
+                vg_name,
+                lv_name,
+                size_mib,
+                use_all_free,
+                filesystem,
+                label,
+            } => {
+                let vg = validate_lvm_vg_name(vg_name)?;
+                let lv = validate_lvm_vg_name(lv_name)?;
+                let sz_flag;
+                let mut args = vec!["-y"];
+                if *use_all_free || *size_mib == 0 {
+                    args.push("-l");
+                    args.push("100%FREE");
+                } else {
+                    sz_flag = format!("{size_mib}M");
+                    args.push("-L");
+                    args.push(&sz_flag);
+                }
+                args.push("-n");
+                args.push(&lv);
+                args.push(&vg);
+                ctx.run("lvcreate", &args, None, true)?;
+                if !ctx.dry_run {
+                    let _ = ctx.run("udevadm", &["settle"], None, false);
+                }
+                let lv_path = format!("/dev/{vg}/{lv}");
+                if !filesystem.is_empty() && filesystem != "unformatted" {
+                    mkfs_partition(ctx, &lv_path, filesystem, label)?;
+                    formatted.insert(lv_path);
+                }
+            }
+            ManualLvmOp::LvRemove { vg_name, lv_name } => {
+                let vg = validate_lvm_vg_name(vg_name)?;
+                let lv = validate_lvm_vg_name(lv_name)?;
+                let lv_path = format!("/dev/{vg}/{lv}");
+                ensure_manual_device_not_live(&lv_path, probe)?;
+                teardown_block_device(ctx, &lv_path);
+                ctx.run("lvremove", &["-f", &lv_path], None, true)?;
+            }
+        }
+    }
+
+    Ok(formatted)
+}
+
 pub fn prepare_storage(
     request: &InstallRequest,
     probe: &SystemProbe,
@@ -1497,40 +2035,49 @@ pub fn prepare_storage(
 
     match plan.mode {
         PartitionMode::Erase => {
-            if plan.target_disk.is_empty() {
-                bail!("No target disk selected for Erase Disk installation.");
-            }
-            ensure_not_live_media(&plan.target_disk, probe)?;
-            let ssd = is_ssd(&plan.target_disk, probe);
             let want_swap_part = plan.swap_mode.is_partition();
             let swap_part_mib =
                 effective_swap_mib(plan.swap_mode, plan.swap_size_mib, probe.total_ram_bytes);
             let want_sep_home = plan.erase_separate_home;
             let sep_root_mib = plan.erase_root_size_mib.max(12_288);
+            let use_raid = plan.raid_enabled && plan.raid_level != RaidLevel::None;
 
-            // When encrypted + (swap partition or separate /home): place LVs inside one LUKS2 container
-            // so a single passphrase unlocks swap, root, and /home cleanly on boot.
-            // rEFInd on UEFI cannot decrypt LUKS2 at boot, so reserve an unencrypted /boot partition.
-            let need_unencrypted_boot = plan.encrypt
-                && request.parch.bootloader == crate::model::BootloaderBackend::Refind
-                && target_uefi;
+            // rEFInd on UEFI cannot natively decrypt LUKS2 or read LVM/mdadm 1.2 at boot time.
+            // Reserve an unencrypted, plain /boot partition whenever rEFInd is selected with any of them.
+            let need_lvm = plan.erase_use_lvm
+                || (plan.encrypt && (want_swap_part || want_sep_home))
+                || (use_raid && (want_swap_part || want_sep_home));
+            let need_unencrypted_boot = request.parch.bootloader
+                == crate::model::BootloaderBackend::Refind
+                && target_uefi
+                && (plan.encrypt || need_lvm || use_raid);
             let boot_size_mib = need_unencrypted_boot.then_some(1024);
-            let need_lvm = plan.encrypt && (want_swap_part || want_sep_home);
-            let physical_swap_mib = if want_swap_part && !plan.encrypt {
-                Some(swap_part_mib)
-            } else {
-                None
-            };
-            let physical_root_for_home = if want_sep_home && !plan.encrypt {
-                Some(sep_root_mib)
-            } else {
-                None
-            };
-            if need_lvm {
-                let disk_mib = probe_disk_size_mib(&plan.target_disk, probe);
-                let sw_req = if want_swap_part { swap_part_mib } else { 0 };
+
+            if need_lvm
+                && !ctx.dry_run
+                && (!which_exists("pvcreate")
+                    || !which_exists("vgcreate")
+                    || !which_exists("lvcreate")
+                    || !which_exists("vgchange"))
+            {
+                bail!("LVM2 tools (pvcreate/vgcreate/lvcreate/vgchange) are required for LVM partitions.");
+            }
+
+            if use_raid {
+                validate_raid_plan(plan.raid_level, &plan.raid_disks, probe)?;
+                if !ctx.dry_run && !which_exists("mdadm") {
+                    bail!("mdadm is required for Software RAID installations.");
+                }
+                let member_sizes_mib: Vec<u64> = plan
+                    .raid_disks
+                    .iter()
+                    .map(|d| probe_disk_size_mib(d, probe))
+                    .collect();
+                let usable_mib = plan.raid_level.usable_size_mib(&member_sizes_mib);
+                let efi_req = if target_uefi { efi_size_mib } else { 0 };
                 let boot_req = boot_size_mib.unwrap_or(0);
-                let min_req = (if target_uefi { efi_size_mib } else { 0 })
+                let sw_req = if want_swap_part { swap_part_mib } else { 0 };
+                let min_usable_req = efi_req
                     + boot_req
                     + sw_req
                     + if want_sep_home {
@@ -1538,163 +2085,234 @@ pub fn prepare_storage(
                     } else {
                         6144
                     };
-                if disk_mib > 0 && disk_mib < min_req {
+                if usable_mib > 0 && usable_mib < min_usable_req {
                     bail!(
-                        "Target disk {} ({disk_mib} MiB) is too small for the encrypted partition layout (need at least {min_req} MiB).",
-                        plan.target_disk
+                        "Selected {} disks provide ~{usable_mib} MiB usable capacity, which is too small (need at least {min_usable_req} MiB).",
+                        plan.raid_level.label()
                     );
                 }
-                if !ctx.dry_run
-                    && (!which_exists("pvcreate")
-                        || !which_exists("vgcreate")
-                        || !which_exists("lvcreate")
-                        || !which_exists("vgchange"))
-                {
-                    bail!("LVM2 tools (pvcreate/vgcreate/lvcreate) are required for encrypted LVM partitions.");
-                }
-            }
 
-            let (efi_part, boot_part, swap_part, raw_root, phys_home_part) =
-                wipe_and_partition_disk(
-                    ctx,
-                    &plan.target_disk,
-                    probe,
-                    target_uefi.then_some(efi_size_mib),
-                    boot_size_mib,
-                    physical_swap_mib,
-                    physical_root_for_home,
-                    ssd,
-                )?;
+                let mut raid_members = Vec::new();
+                let mut primary_efi = String::new();
+                let mut primary_boot = String::new();
+                let mut secondary_efis = Vec::new();
 
-            let mut root_dev = raw_root.clone();
-            if !boot_part.is_empty() {
-                prepared.boot_partition = boot_part;
-            }
-            if !phys_home_part.is_empty() {
-                prepared.home_partition = phys_home_part;
-            }
-            if plan.encrypt {
-                if plan.luks_passphrase.is_empty() {
-                    bail!("LUKS passphrase cannot be empty when encryption is enabled.");
-                }
-                let mapper = "parch_crypt";
-                if !ctx.dry_run {
-                    let _ = ctx.run("vgchange", &["-an", "vgparch"], None, false);
-                    if Path::new("/dev/mapper/parch_crypt").exists() {
-                        let _ = ctx.run("cryptsetup", &["close", mapper], None, false);
+                for (idx, disk_path) in plan.raid_disks.iter().enumerate() {
+                    let ssd = is_ssd(disk_path, probe);
+                    let disk_efi = target_uefi.then_some(efi_size_mib);
+                    let disk_boot = if idx == 0 { boot_size_mib } else { None };
+                    let (efi_p, boot_p, raid_p) =
+                        wipe_and_partition_raid_disk(ctx, disk_path, disk_efi, disk_boot, ssd)?;
+                    if idx == 0 {
+                        primary_efi = efi_p;
+                        primary_boot = boot_p;
+                    } else if !efi_p.is_empty() {
+                        secondary_efis.push(efi_p);
                     }
+                    raid_members.push(raid_p);
                 }
-                ctx.run(
-                    "cryptsetup",
-                    &[
-                        "luksFormat",
-                        "--type",
-                        "luks2",
-                        "--pbkdf",
-                        "pbkdf2",
-                        "--batch-mode",
-                        "--key-file=-",
-                        &raw_root,
-                    ],
-                    Some(&plan.luks_passphrase),
-                    true,
-                )?;
-                ctx.run(
-                    "cryptsetup",
-                    &["open", "--key-file=-", &raw_root, mapper],
-                    Some(&plan.luks_passphrase),
-                    true,
-                )?;
-                ctx.track_luks(mapper);
-                let crypt_dev = format!("/dev/mapper/{mapper}");
-                prepared.luks_mapper_name = mapper.to_string();
-                prepared.luks_backing_partition = raw_root;
 
-                if need_lvm {
-                    let vg = "vgparch";
-                    ctx.run("pvcreate", &["-ff", "-y", &crypt_dev], None, true)?;
-                    ctx.run("vgcreate", &["-y", vg, &crypt_dev], None, true)?;
-                    ctx.track_lvm_vg(vg);
-                    if want_swap_part {
-                        let lv_sz = format!("{swap_part_mib}M");
-                        ctx.run(
-                            "lvcreate",
-                            &["-y", "-L", &lv_sz, "-n", "swap", vg],
-                            None,
-                            true,
-                        )?;
+                let md_dev =
+                    create_mdadm_array(ctx, &plan.raid_array_name, plan.raid_level, &raid_members)?;
+                prepared.raid_devices.push(md_dev.clone());
+                prepared.raid_member_disks = plan.raid_disks.clone();
+                prepared.secondary_efi_partitions = secondary_efis;
+                if !primary_boot.is_empty() {
+                    prepared.boot_partition = primary_boot;
+                }
+                prepared.efi_partition = primary_efi;
+
+                let mut root_dev = md_dev;
+                if plan.encrypt {
+                    if plan.luks_passphrase.is_empty() {
+                        bail!("LUKS passphrase cannot be empty when encryption is enabled.");
                     }
-                    if want_sep_home {
-                        let root_lv_sz = format!("{sep_root_mib}M");
-                        ctx.run(
-                            "lvcreate",
-                            &["-y", "-L", &root_lv_sz, "-n", "root", vg],
-                            None,
-                            true,
-                        )?;
-                        ctx.run(
-                            "lvcreate",
-                            &["-y", "-l", "100%FREE", "-n", "home", vg],
-                            None,
-                            true,
-                        )?;
-                    } else {
-                        ctx.run(
-                            "lvcreate",
-                            &["-y", "-l", "100%FREE", "-n", "root", vg],
-                            None,
-                            true,
-                        )?;
-                    }
+                    let mapper = "parch_crypt";
                     if !ctx.dry_run {
-                        let _ = ctx.run("udevadm", &["settle"], None, false);
-                    }
-                    if want_swap_part {
-                        let swap_lv = format!("/dev/{vg}/swap");
-                        ctx.run("mkswap", &["-L", "ParchSwap", &swap_lv], None, true)?;
-                        let _ = ctx.run("swapon", &[&swap_lv], None, false);
-                        ctx.track_swap(&swap_lv);
-                        prepared.swap_partition = swap_lv.clone();
-                        if plan.swap_mode.is_hibernate() {
-                            prepared.resume_uuid = blkid_uuid(&swap_lv, ctx.dry_run);
+                        let _ = ctx.run("vgchange", &["-an", &plan.erase_vg_name], None, false);
+                        if Path::new("/dev/mapper/parch_crypt").exists() {
+                            let _ = ctx.run("cryptsetup", &["close", mapper], None, false);
                         }
                     }
-                    if want_sep_home {
-                        let home_lv = format!("/dev/{vg}/home");
-                        ctx.run(
-                            "mkfs.ext4",
-                            &["-F", "-L", "ParchHome", &home_lv],
-                            None,
-                            true,
-                        )?;
-                        prepared.home_partition = home_lv;
-                    }
-                    prepared.lvm_vg_name = vg.to_string();
-                    root_dev = format!("/dev/{vg}/root");
+                    ctx.run(
+                        "cryptsetup",
+                        &[
+                            "luksFormat",
+                            "--type",
+                            "luks2",
+                            "--pbkdf",
+                            "pbkdf2",
+                            "--batch-mode",
+                            "--key-file=-",
+                            &root_dev,
+                        ],
+                        Some(&plan.luks_passphrase),
+                        true,
+                    )?;
+                    ctx.run(
+                        "cryptsetup",
+                        &["open", "--key-file=-", &root_dev, mapper],
+                        Some(&plan.luks_passphrase),
+                        true,
+                    )?;
+                    ctx.track_luks(mapper);
+                    prepared.luks_mapper_name = mapper.to_string();
+                    prepared.luks_backing_partition = root_dev;
+                    root_dev = format!("/dev/mapper/{mapper}");
+                }
+
+                if need_lvm {
+                    root_dev = setup_lvm_layout(
+                        ctx,
+                        &mut prepared,
+                        &root_dev,
+                        &plan.erase_vg_name,
+                        want_swap_part,
+                        swap_part_mib,
+                        plan.swap_mode.is_hibernate(),
+                        want_sep_home,
+                        sep_root_mib,
+                    )?;
+                }
+
+                prepared.root_partition = root_dev.clone();
+                prepared.btrfs_subvolumes = format_and_mount_root(
+                    ctx,
+                    &root_dev,
+                    plan.filesystem,
+                    cfg,
+                    plan.swap_mode,
+                    true,
+                    !prepared.home_partition.is_empty(),
+                )?;
+            } else {
+                if plan.target_disk.is_empty() {
+                    bail!("No target disk selected for Erase Disk installation.");
+                }
+                ensure_not_live_media(&plan.target_disk, probe)?;
+                let ssd = is_ssd(&plan.target_disk, probe);
+                let physical_swap_mib = if want_swap_part && !plan.encrypt && !need_lvm {
+                    Some(swap_part_mib)
                 } else {
+                    None
+                };
+                let physical_root_for_home = if want_sep_home && !plan.encrypt && !need_lvm {
+                    Some(sep_root_mib)
+                } else {
+                    None
+                };
+                if need_lvm {
+                    let disk_mib = probe_disk_size_mib(&plan.target_disk, probe);
+                    let sw_req = if want_swap_part { swap_part_mib } else { 0 };
+                    let boot_req = boot_size_mib.unwrap_or(0);
+                    let min_req = (if target_uefi { efi_size_mib } else { 0 })
+                        + boot_req
+                        + sw_req
+                        + if want_sep_home {
+                            sep_root_mib + 4096
+                        } else {
+                            6144
+                        };
+                    if disk_mib > 0 && disk_mib < min_req {
+                        bail!(
+                            "Target disk {} ({disk_mib} MiB) is too small for the selected LVM/encrypted layout (need at least {min_req} MiB).",
+                            plan.target_disk
+                        );
+                    }
+                }
+
+                let (efi_part, boot_part, swap_part, raw_root, phys_home_part) =
+                    wipe_and_partition_disk(
+                        ctx,
+                        &plan.target_disk,
+                        probe,
+                        target_uefi.then_some(efi_size_mib),
+                        boot_size_mib,
+                        physical_swap_mib,
+                        physical_root_for_home,
+                        ssd,
+                    )?;
+
+                let mut root_dev = raw_root.clone();
+                if !boot_part.is_empty() {
+                    prepared.boot_partition = boot_part;
+                }
+                if !phys_home_part.is_empty() {
+                    prepared.home_partition = phys_home_part;
+                }
+                if plan.encrypt {
+                    if plan.luks_passphrase.is_empty() {
+                        bail!("LUKS passphrase cannot be empty when encryption is enabled.");
+                    }
+                    let mapper = "parch_crypt";
+                    if !ctx.dry_run {
+                        let _ = ctx.run("vgchange", &["-an", &plan.erase_vg_name], None, false);
+                        if Path::new("/dev/mapper/parch_crypt").exists() {
+                            let _ = ctx.run("cryptsetup", &["close", mapper], None, false);
+                        }
+                    }
+                    ctx.run(
+                        "cryptsetup",
+                        &[
+                            "luksFormat",
+                            "--type",
+                            "luks2",
+                            "--pbkdf",
+                            "pbkdf2",
+                            "--batch-mode",
+                            "--key-file=-",
+                            &raw_root,
+                        ],
+                        Some(&plan.luks_passphrase),
+                        true,
+                    )?;
+                    ctx.run(
+                        "cryptsetup",
+                        &["open", "--key-file=-", &raw_root, mapper],
+                        Some(&plan.luks_passphrase),
+                        true,
+                    )?;
+                    ctx.track_luks(mapper);
+                    let crypt_dev = format!("/dev/mapper/{mapper}");
+                    prepared.luks_mapper_name = mapper.to_string();
+                    prepared.luks_backing_partition = raw_root;
                     root_dev = crypt_dev;
                 }
-            } else if !swap_part.is_empty() {
-                ctx.run("mkswap", &["-L", "ParchSwap", &swap_part], None, true)?;
-                let _ = ctx.run("swapon", &[&swap_part], None, false);
-                ctx.track_swap(&swap_part);
-                prepared.swap_partition = swap_part.clone();
-                if plan.swap_mode.is_hibernate() {
-                    prepared.resume_uuid = blkid_uuid(&swap_part, ctx.dry_run);
-                }
-            }
 
-            prepared.root_partition = root_dev.clone();
-            prepared.efi_partition = efi_part;
-            prepared.btrfs_subvolumes = format_and_mount_root(
-                ctx,
-                &root_dev,
-                plan.filesystem,
-                cfg,
-                plan.swap_mode,
-                true,
-                !prepared.home_partition.is_empty(),
-            )?;
+                if need_lvm {
+                    root_dev = setup_lvm_layout(
+                        ctx,
+                        &mut prepared,
+                        &root_dev,
+                        &plan.erase_vg_name,
+                        want_swap_part,
+                        swap_part_mib,
+                        plan.swap_mode.is_hibernate(),
+                        want_sep_home,
+                        sep_root_mib,
+                    )?;
+                } else if !swap_part.is_empty() {
+                    ctx.run("mkswap", &["-L", "ParchSwap", &swap_part], None, true)?;
+                    let _ = ctx.run("swapon", &[&swap_part], None, false);
+                    ctx.track_swap(&swap_part);
+                    prepared.swap_partition = swap_part.clone();
+                    if plan.swap_mode.is_hibernate() {
+                        prepared.resume_uuid = blkid_uuid(&swap_part, ctx.dry_run);
+                    }
+                }
+
+                prepared.root_partition = root_dev.clone();
+                prepared.efi_partition = efi_part;
+                prepared.btrfs_subvolumes = format_and_mount_root(
+                    ctx,
+                    &root_dev,
+                    plan.filesystem,
+                    cfg,
+                    plan.swap_mode,
+                    true,
+                    !prepared.home_partition.is_empty(),
+                )?;
+            }
         }
         PartitionMode::Alongside => {
             let Some(alongside) = &plan.alongside else {
@@ -1956,14 +2574,20 @@ pub fn prepare_storage(
         }
         PartitionMode::Manual => {
             apply_partition_operations(&plan.operations, probe, ctx)?;
+            let lvm_raid_formatted = apply_manual_raid_and_lvm_ops(
+                &plan.manual_raid_ops,
+                &plan.manual_lvm_ops,
+                probe,
+                ctx,
+                &mut prepared,
+            )?;
             let Some(manual) = &plan.manual else {
                 bail!("Manual mode requires a root partition assignment.");
             };
             if manual.root_partition.is_empty() {
                 bail!("Manual mode requires a root partition assignment.");
             }
-            let p_disk = parent_disk_path(&manual.root_partition);
-            ensure_not_live_media(&p_disk, probe)?;
+            ensure_manual_device_not_live(&manual.root_partition, probe)?;
 
             prepared.root_partition = manual.root_partition.clone();
             prepared.boot_partition = manual.boot_partition.clone();
@@ -1972,7 +2596,36 @@ pub fn prepare_storage(
             prepared.swap_partition = manual.swap_partition.clone();
             prepared.filesystem = manual.root_filesystem;
 
-            let formatted: BTreeSet<String> = plan
+            if let Some(vg) = infer_lvm_vg_from_path(&manual.root_partition, probe) {
+                prepared.lvm_vg_name = vg;
+                prepared.lvm_root_lv = manual.root_partition.clone();
+            } else if !manual.swap_partition.is_empty() {
+                if let Some(vg) = infer_lvm_vg_from_path(&manual.swap_partition, probe) {
+                    if prepared.lvm_vg_name.is_empty() {
+                        prepared.lvm_vg_name = vg;
+                    }
+                    prepared.lvm_swap_lv = manual.swap_partition.clone();
+                }
+            }
+            if manual.root_partition.starts_with("/dev/md")
+                && !prepared.raid_devices.contains(&manual.root_partition)
+            {
+                prepared.raid_devices.push(manual.root_partition.clone());
+                if let Some(arr) = probe
+                    .raid_arrays
+                    .iter()
+                    .find(|a| a.path == manual.root_partition)
+                {
+                    for m in &arr.members {
+                        let pd = parent_disk_path(m);
+                        if !pd.is_empty() && !prepared.raid_member_disks.contains(&pd) {
+                            prepared.raid_member_disks.push(pd);
+                        }
+                    }
+                }
+            }
+
+            let mut formatted: BTreeSet<String> = plan
                 .operations
                 .iter()
                 .filter(|op| {
@@ -1981,6 +2634,7 @@ pub fn prepare_storage(
                 })
                 .map(|op| op.partition_path.clone())
                 .collect();
+            formatted.extend(lvm_raid_formatted);
 
             if !manual.boot_partition.is_empty()
                 && manual.format_boot
@@ -2188,7 +2842,8 @@ pub fn write_fstab(prepared: &PreparedTarget, ctx: &MountContext) -> Result<()> 
 
 #[cfg(test)]
 mod tests {
-    use super::parent_disk_path;
+    use super::{parent_disk_path, validate_lvm_vg_name, validate_raid_plan};
+    use crate::model::{DiskInfo, RaidLevel, SystemProbe};
 
     #[test]
     fn parent_disk_path_handles_standard_and_nvme_partitions() {
@@ -2196,5 +2851,77 @@ mod tests {
         assert_eq!(parent_disk_path("/dev/nvme0n1p2"), "/dev/nvme0n1");
         assert_eq!(parent_disk_path("/dev/mmcblk0p3"), "/dev/mmcblk0");
         assert_eq!(parent_disk_path("/dev/vda10"), "/dev/vda");
+    }
+
+    #[test]
+    fn raid_level_usable_capacity_matches_standard_formulas() {
+        assert_eq!(RaidLevel::Raid0.usable_size_mib(&[100, 120]), 200);
+        assert_eq!(RaidLevel::Raid1.usable_size_mib(&[100, 120]), 100);
+        assert_eq!(RaidLevel::Raid5.usable_size_mib(&[100, 100, 100]), 200);
+        assert_eq!(RaidLevel::Raid6.usable_size_mib(&[100, 100, 100, 100]), 200);
+        assert_eq!(
+            RaidLevel::Raid10.usable_size_mib(&[100, 100, 100, 100]),
+            200
+        );
+        assert_eq!(RaidLevel::Raid5.usable_size_mib(&[100, 100]), 0);
+    }
+
+    #[test]
+    fn validate_lvm_vg_name_accepts_safe_names_and_rejects_bad_ones() {
+        assert!(validate_lvm_vg_name("vgparch").is_ok());
+        assert!(validate_lvm_vg_name("parch_vg-01.main").is_ok());
+        assert!(validate_lvm_vg_name("").is_err());
+        assert!(validate_lvm_vg_name("-bad").is_err());
+        assert!(validate_lvm_vg_name("bad/name").is_err());
+        assert!(validate_lvm_vg_name("bad name").is_err());
+    }
+
+    #[test]
+    fn validate_raid_plan_enforces_disk_count_uniqueness_and_live_guard() {
+        let probe = SystemProbe {
+            disks: vec![
+                DiskInfo {
+                    path: "/dev/sda".to_string(),
+                    is_live_media: false,
+                    ..Default::default()
+                },
+                DiskInfo {
+                    path: "/dev/sdb".to_string(),
+                    is_live_media: false,
+                    ..Default::default()
+                },
+                DiskInfo {
+                    path: "/dev/sdc".to_string(),
+                    is_live_media: true,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        assert!(validate_raid_plan(
+            RaidLevel::Raid1,
+            &["/dev/sda".into(), "/dev/sdb".into()],
+            &probe
+        )
+        .is_ok());
+        assert!(validate_raid_plan(RaidLevel::Raid1, &["/dev/sda".into()], &probe).is_err());
+        assert!(validate_raid_plan(
+            RaidLevel::Raid1,
+            &["/dev/sda".into(), "/dev/sda".into()],
+            &probe
+        )
+        .is_err());
+        assert!(validate_raid_plan(
+            RaidLevel::Raid1,
+            &["/dev/sda".into(), "/dev/sdc".into()],
+            &probe
+        )
+        .is_err());
+        assert!(validate_raid_plan(
+            RaidLevel::Raid10,
+            &["/dev/sda".into(), "/dev/sdb".into(), "/dev/sdd".into()],
+            &probe
+        )
+        .is_err());
     }
 }

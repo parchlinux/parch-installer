@@ -1501,3 +1501,253 @@ fn refresh_btrfs_mounts_top_level_subvolid5() {
         "expected subvolid=5 top-level mount during refresh: {joined}"
     );
 }
+
+#[test]
+fn test_erase_unencrypted_lvm_dry_run() {
+    let cfg = load_config(None).expect("test operation failed");
+    let probe = SystemProbe {
+        is_uefi: true,
+        total_ram_bytes: 8 * 1024 * 1024 * 1024,
+        disks: vec![DiskInfo {
+            path: "/dev/vda".into(),
+            name: "vda".into(),
+            size_bytes: 80 * 1024 * 1024 * 1024,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let req = InstallRequest {
+        storage: StoragePlan {
+            mode: PartitionMode::Erase,
+            target_disk: "/dev/vda".into(),
+            filesystem: FilesystemType::Ext4,
+            swap_mode: SwapMode::Partition,
+            swap_size_mib: 4096,
+            erase_separate_home: true,
+            erase_root_size_mib: 25_600,
+            erase_use_lvm: true,
+            erase_vg_name: "vgtest".into(),
+            encrypt: false,
+            ..Default::default()
+        },
+        parch: ParchSettings {
+            bootloader: BootloaderBackend::Refind,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let logs = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let logs_c = std::sync::Arc::clone(&logs);
+    let mut ctx = MountContext::new(PathBuf::from("/mnt/dry-lvm"), true, move |l| {
+        if let Ok(mut g) = logs_c.lock() {
+            g.push(l.to_string());
+        }
+    });
+    let prep = prepare_storage(&req, &probe, &cfg, &mut ctx).expect("test operation failed");
+    let joined = logs.lock().map(|g| g.join("\n")).unwrap_or_default();
+
+    assert_eq!(prep.lvm_vg_name, "vgtest");
+    assert_eq!(prep.root_partition, "/dev/vgtest/root");
+    assert_eq!(prep.home_partition, "/dev/vgtest/home");
+    assert_eq!(prep.swap_partition, "/dev/vgtest/swap");
+    assert!(
+        !prep.boot_partition.is_empty(),
+        "rEFInd + LVM on UEFI must allocate a separate plain /boot partition"
+    );
+    assert!(joined.contains("vgcreate -y vgtest /dev/vda3"));
+    assert!(joined.contains("lvcreate -y -L 4096M -n swap vgtest"));
+    assert!(joined.contains("lvcreate -y -L 25600M -n root vgtest"));
+    assert!(joined.contains("lvcreate -y -l 100%FREE -n home vgtest"));
+}
+
+#[test]
+fn test_erase_raid1_lvm_uefi_and_bios_dry_run() {
+    let cfg = load_config(None).expect("test operation failed");
+    let disks = vec![
+        DiskInfo {
+            path: "/dev/sda".into(),
+            name: "sda".into(),
+            size_bytes: 80 * 1024 * 1024 * 1024,
+            ..Default::default()
+        },
+        DiskInfo {
+            path: "/dev/sdb".into(),
+            name: "sdb".into(),
+            size_bytes: 80 * 1024 * 1024 * 1024,
+            ..Default::default()
+        },
+    ];
+
+    // UEFI + RAID1 + LVM + rEFInd
+    let probe_uefi = SystemProbe {
+        is_uefi: true,
+        total_ram_bytes: 8 * 1024 * 1024 * 1024,
+        disks: disks.clone(),
+        ..Default::default()
+    };
+    let req_uefi = InstallRequest {
+        storage: StoragePlan {
+            mode: PartitionMode::Erase,
+            filesystem: FilesystemType::Btrfs,
+            swap_mode: SwapMode::File,
+            erase_use_lvm: true,
+            erase_vg_name: "vgraid".into(),
+            raid_enabled: true,
+            raid_level: parch_installer_core::model::RaidLevel::Raid1,
+            raid_disks: vec!["/dev/sda".into(), "/dev/sdb".into()],
+            raid_array_name: "parch_root".into(),
+            ..Default::default()
+        },
+        parch: ParchSettings {
+            bootloader: BootloaderBackend::Refind,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let logs = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let logs_c = std::sync::Arc::clone(&logs);
+    let mut ctx = MountContext::new(PathBuf::from("/mnt/dry-raid-uefi"), true, move |l| {
+        if let Ok(mut g) = logs_c.lock() {
+            g.push(l.to_string());
+        }
+    });
+    let prep =
+        prepare_storage(&req_uefi, &probe_uefi, &cfg, &mut ctx).expect("test operation failed");
+    parch_installer_core::disk::write_mdadm_conf(&prep, &ctx).expect("test operation failed");
+    let joined = logs.lock().map(|g| g.join("\n")).unwrap_or_default();
+
+    assert_eq!(prep.raid_devices, vec!["/dev/md/parch_root".to_string()]);
+    assert_eq!(prep.secondary_efi_partitions, vec!["/dev/sdb1".to_string()]);
+    assert!(!prep.boot_partition.is_empty());
+    assert!(joined.contains("mdadm --create --verbose --run --metadata=1.2 --homehost=any --level 1 --raid-devices 2 --name parch_root /dev/md/parch_root /dev/sda3 /dev/sdb2"));
+    assert!(joined.contains("vgcreate -y vgraid /dev/md/parch_root"));
+    assert!(joined.contains("Would generate /etc/mdadm.conf"));
+
+    // Legacy BIOS + RAID1 + LUKS2 + LVM + GRUB
+    let probe_bios = SystemProbe {
+        is_uefi: false,
+        total_ram_bytes: 8 * 1024 * 1024 * 1024,
+        disks,
+        ..Default::default()
+    };
+    let req_bios = InstallRequest {
+        storage: StoragePlan {
+            mode: PartitionMode::Erase,
+            filesystem: FilesystemType::Ext4,
+            swap_mode: SwapMode::None,
+            erase_use_lvm: true,
+            erase_vg_name: "vgraid".into(),
+            raid_enabled: true,
+            raid_level: parch_installer_core::model::RaidLevel::Raid1,
+            raid_disks: vec!["/dev/sda".into(), "/dev/sdb".into()],
+            raid_array_name: "parch_root".into(),
+            encrypt: true,
+            luks_passphrase: "secret".into(),
+            ..Default::default()
+        },
+        parch: ParchSettings {
+            bootloader: BootloaderBackend::Grub,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let logs2 = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let logs2_c = std::sync::Arc::clone(&logs2);
+    let mut ctx2 = MountContext::new(PathBuf::from("/mnt/dry-raid-bios"), true, move |l| {
+        if let Ok(mut g) = logs2_c.lock() {
+            g.push(l.to_string());
+        }
+    });
+    let prep_bios =
+        prepare_storage(&req_bios, &probe_bios, &cfg, &mut ctx2).expect("test operation failed");
+    parch_installer_core::sysconfig::configure_mkinitcpio_and_bootloader(
+        &req_bios,
+        &probe_bios,
+        &prep_bios,
+        &cfg,
+        &Default::default(),
+        &ctx2,
+    )
+    .expect("test operation failed");
+    let joined2 = logs2.lock().map(|g| g.join("\n")).unwrap_or_default();
+
+    assert!(joined2.contains("cryptsetup luksFormat --type luks2"));
+    assert!(joined2.contains("vgcreate -y vgraid /dev/mapper/parch_crypt"));
+    assert!(joined2.contains("grub-install --target=i386-pc --recheck /dev/sda"));
+    assert!(joined2.contains("grub-install --target=i386-pc --recheck /dev/sdb"));
+    assert!(joined2.contains("mdadm_udev"));
+    assert!(joined2.contains("lvm2"));
+}
+
+#[test]
+fn test_manual_raid_and_lvm_ops_dry_run() {
+    let cfg = load_config(None).expect("test operation failed");
+    let probe = SystemProbe {
+        is_uefi: true,
+        disks: vec![
+            DiskInfo {
+                path: "/dev/sda".into(),
+                name: "sda".into(),
+                size_bytes: 80 * 1024 * 1024 * 1024,
+                ..Default::default()
+            },
+            DiskInfo {
+                path: "/dev/sdb".into(),
+                name: "sdb".into(),
+                size_bytes: 80 * 1024 * 1024 * 1024,
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let req = InstallRequest {
+        storage: StoragePlan {
+            mode: PartitionMode::Manual,
+            manual_raid_ops: vec![parch_installer_core::model::ManualRaidOp::Create {
+                name: "custom_md".into(),
+                level: parch_installer_core::model::RaidLevel::Raid1,
+                members: vec!["/dev/sda2".into(), "/dev/sdb1".into()],
+            }],
+            manual_lvm_ops: vec![
+                parch_installer_core::model::ManualLvmOp::VgCreate {
+                    vg_name: "vgmanual".into(),
+                    pvs: vec!["/dev/md/custom_md".into()],
+                },
+                parch_installer_core::model::ManualLvmOp::LvCreate {
+                    vg_name: "vgmanual".into(),
+                    lv_name: "root".into(),
+                    size_mib: 0,
+                    use_all_free: true,
+                    filesystem: "ext4".into(),
+                    label: "ParchRoot".into(),
+                },
+            ],
+            manual: Some(ManualPartitionConfig {
+                root_partition: "/dev/vgmanual/root".into(),
+                efi_partition: "/dev/sda1".into(),
+                root_filesystem: FilesystemType::Ext4,
+                format_root: false,
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let logs = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let logs_c = std::sync::Arc::clone(&logs);
+    let mut ctx = MountContext::new(PathBuf::from("/mnt/dry-manual-lvm"), true, move |l| {
+        if let Ok(mut g) = logs_c.lock() {
+            g.push(l.to_string());
+        }
+    });
+    let prep = prepare_storage(&req, &probe, &cfg, &mut ctx).expect("test operation failed");
+    let joined = logs.lock().map(|g| g.join("\n")).unwrap_or_default();
+
+    assert_eq!(prep.raid_devices, vec!["/dev/md/custom_md".to_string()]);
+    assert_eq!(prep.lvm_vg_name, "vgmanual");
+    assert_eq!(prep.lvm_root_lv, "/dev/vgmanual/root");
+    assert!(joined.contains("mdadm --create"));
+    assert!(joined.contains("vgcreate -y vgmanual /dev/md/custom_md"));
+    assert!(joined.contains("lvcreate -y -l 100%FREE -n root vgmanual"));
+    assert!(joined.contains("mkfs.ext4 -F -L ParchRoot /dev/vgmanual/root"));
+}

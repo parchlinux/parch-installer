@@ -132,6 +132,9 @@ default_mode = "erase"            # erase | alongside | refresh | manual
 default_filesystem = "btrfs"      # btrfs | ext4
 efi_size_mib = 512
 default_swap_mode = "file"        # none | file | file-hibernate | partition | partition-hibernate
+default_use_lvm = false
+default_vg_name = "vgparch"
+allow_software_raid = true
 min_disk_gib = 15.0
 btrfs_subvolumes = [
   ["/", "/@"],

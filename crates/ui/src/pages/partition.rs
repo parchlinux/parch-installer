@@ -12,8 +12,9 @@ use parch_installer_core::config::{get_f64, get_str, get_u64};
 use parch_installer_core::disk::{effective_swap_mib, parent_disk_path, partition_path};
 use parch_installer_core::model::{
     is_extended_part_type, is_mbr_table, AlongsideConfig, BootloaderBackend, DiskInfo,
-    FilesystemType, ManualPartitionConfig, PartitionInfo, PartitionMode, PartitionOpKind,
-    PartitionOperation, RefreshHomeMigration, RefreshHomeProbe, SwapMode, SystemProbe,
+    FilesystemType, ManualLvmOp, ManualPartitionConfig, ManualRaidOp, PartitionInfo, PartitionMode,
+    PartitionOpKind, PartitionOperation, RaidLevel, RefreshHomeMigration, RefreshHomeProbe,
+    SwapMode, SystemProbe,
 };
 use parch_installer_core::probe::{
     probe_refresh_home, recommended_home_partition_bytes, MIN_SPLIT_REFRESH_ROOT_MIB,
@@ -188,6 +189,20 @@ mod imp {
         #[template_child]
         pub luks_pass_row: TemplateChild<adw::PasswordEntryRow>,
         #[template_child]
+        pub erase_lvm_row: TemplateChild<adw::SwitchRow>,
+        #[template_child]
+        pub erase_vg_name_row: TemplateChild<adw::EntryRow>,
+        #[template_child]
+        pub erase_raid_row: TemplateChild<adw::SwitchRow>,
+        #[template_child]
+        pub erase_raid_level_row: TemplateChild<adw::ComboRow>,
+        #[template_child]
+        pub erase_raid_disks_row: TemplateChild<adw::ActionRow>,
+        #[template_child]
+        pub erase_raid_disks_box: TemplateChild<gtk4::Box>,
+        #[template_child]
+        pub erase_bootloader_notice_row: TemplateChild<adw::ActionRow>,
+        #[template_child]
         pub erase_preview_row: TemplateChild<adw::ActionRow>,
 
         #[template_child]
@@ -261,6 +276,16 @@ mod imp {
         #[template_child]
         pub partitions_list: TemplateChild<gtk4::ListBox>,
         #[template_child]
+        pub manual_lvm_raid_group: TemplateChild<adw::PreferencesGroup>,
+        #[template_child]
+        pub manual_lvm_raid_summary_row: TemplateChild<adw::ActionRow>,
+        #[template_child]
+        pub manual_raid_btn: TemplateChild<gtk4::Button>,
+        #[template_child]
+        pub manual_vg_btn: TemplateChild<gtk4::Button>,
+        #[template_child]
+        pub manual_lv_btn: TemplateChild<gtk4::Button>,
+        #[template_child]
         pub manual_check_row: TemplateChild<adw::ActionRow>,
         #[template_child]
         pub pending_ops_group: TemplateChild<adw::PreferencesGroup>,
@@ -286,6 +311,8 @@ mod imp {
         pub refresh_home_status_reason: RefCell<String>,
         pub refresh_home_status_pill: RefCell<Option<gtk4::Label>>,
         pub drag_preview: RefCell<Option<DragPreview>>,
+        pub raid_selected_disks: RefCell<BTreeSet<String>>,
+        pub manual_lv_mounts: RefCell<BTreeMap<String, (String, String)>>,
     }
 
     #[glib::object_subclass]
@@ -345,6 +372,7 @@ impl PartitionPage {
             &*imp.disk_row,
             &*imp.fs_row,
             &*imp.swap_row,
+            &*imp.erase_raid_level_row,
             &*imp.alongside_target_row,
             &*imp.alongside_fs_row,
             &*imp.refresh_root_row,
@@ -574,6 +602,49 @@ impl PartitionPage {
                 .connect_changed(move |_| obj_c.sync_targets(&st_c));
         }
 
+        {
+            let raid_labels: Vec<&str> =
+                RaidLevel::SELECTABLE.iter().map(RaidLevel::label).collect();
+            imp.erase_raid_level_row
+                .set_model(Some(&gtk4::StringList::new(&raid_labels)));
+            imp.erase_raid_level_row.set_selected(1); // Default to RAID 1 (Mirroring)
+        }
+        {
+            let obj_c = obj.clone();
+            let st_c = Rc::clone(&state);
+            imp.erase_lvm_row.connect_active_notify(move |r| {
+                obj_c.imp().erase_vg_name_row.set_visible(r.is_active());
+                obj_c.sync_targets(&st_c);
+            });
+        }
+        {
+            let obj_c = obj.clone();
+            let st_c = Rc::clone(&state);
+            imp.erase_vg_name_row
+                .connect_changed(move |_| obj_c.sync_targets(&st_c));
+        }
+        {
+            let obj_c = obj.clone();
+            let st_c = Rc::clone(&state);
+            imp.erase_raid_row.connect_active_notify(move |r| {
+                let active = r.is_active();
+                let imp = obj_c.imp();
+                imp.disk_row.set_sensitive(!active);
+                imp.erase_raid_level_row.set_visible(active);
+                imp.erase_raid_disks_row.set_visible(active);
+                if active {
+                    obj_c.rebuild_raid_disk_checkboxes(&st_c);
+                }
+                obj_c.sync_targets(&st_c);
+            });
+        }
+        {
+            let obj_c = obj.clone();
+            let st_c = Rc::clone(&state);
+            imp.erase_raid_level_row
+                .connect_selected_notify(move |_| obj_c.sync_targets(&st_c));
+        }
+
         // Dual-boot target & slider synchronization
         {
             let obj_c = obj.clone();
@@ -667,6 +738,24 @@ impl PartitionPage {
             imp.revert_btn
                 .connect_clicked(move |_| obj_c.revert_changes(&st_c));
         }
+        {
+            let obj_c = obj.clone();
+            let st_c = Rc::clone(&state);
+            imp.manual_raid_btn
+                .connect_clicked(move |_| obj_c.open_manual_raid_dialog(&st_c));
+        }
+        {
+            let obj_c = obj.clone();
+            let st_c = Rc::clone(&state);
+            imp.manual_vg_btn
+                .connect_clicked(move |_| obj_c.open_manual_vg_dialog(&st_c));
+        }
+        {
+            let obj_c = obj.clone();
+            let st_c = Rc::clone(&state);
+            imp.manual_lv_btn
+                .connect_clicked(move |_| obj_c.open_manual_lv_dialog(&st_c));
+        }
 
         obj.apply_translations(&state);
         obj
@@ -696,6 +785,21 @@ impl PartitionPage {
         imp.encrypt_row.set_title(&crate::tr("part-encrypt-title"));
         imp.encrypt_row.set_subtitle(&crate::tr("part-encrypt-sub"));
         imp.luks_pass_row.set_title(&crate::tr("part-luks-pass"));
+        imp.erase_lvm_row.set_title(&crate::tr("part-lvm-title"));
+        imp.erase_lvm_row.set_subtitle(&crate::tr("part-lvm-sub"));
+        imp.erase_vg_name_row.set_title(&crate::tr("part-vg-name"));
+        imp.erase_raid_row.set_title(&crate::tr("part-raid-title"));
+        imp.erase_raid_row.set_subtitle(&crate::tr("part-raid-sub"));
+        imp.erase_raid_level_row
+            .set_title(&crate::tr("part-raid-level"));
+        imp.erase_raid_disks_row
+            .set_title(&crate::tr("part-raid-disks"));
+        imp.erase_raid_disks_row
+            .set_subtitle(&crate::tr("part-raid-disks-sub"));
+        imp.erase_bootloader_notice_row
+            .set_title(&crate::tr("part-boot-notice-title"));
+        imp.erase_bootloader_notice_row
+            .set_subtitle(&crate::tr("part-boot-notice-sub"));
         imp.erase_preview_row
             .set_title(&crate::tr("part-preview-title"));
 
@@ -753,6 +857,14 @@ impl PartitionPage {
         imp.resize_btn.set_label(&crate::tr("part-btn-resize"));
         imp.delete_btn.set_label(&crate::tr("part-btn-delete"));
         imp.revert_btn.set_label(&crate::tr("part-btn-revert"));
+        imp.manual_lvm_raid_group
+            .set_title(&crate::tr("part-manual-lvm-raid"));
+        imp.manual_raid_btn
+            .set_label(&crate::tr("part-manual-btn-raid"));
+        imp.manual_vg_btn
+            .set_label(&crate::tr("part-manual-btn-vg"));
+        imp.manual_lv_btn
+            .set_label(&crate::tr("part-manual-btn-lv"));
         imp.manual_check_row
             .set_title(&crate::tr("part-manual-readiness"));
         imp.pending_ops_group
@@ -1906,6 +2018,16 @@ impl PartitionPage {
             .set_model(Some(&gtk4::StringList::new(&d_refs)));
         imp.manual_disk_row
             .set_model(Some(&gtk4::StringList::new(&d_refs)));
+        let can_raid = imp.eligible_disks.borrow().len() >= 2;
+        imp.erase_raid_row.set_sensitive(can_raid);
+        if !can_raid {
+            imp.erase_raid_row.set_active(false);
+            imp.erase_raid_row
+                .set_subtitle(&crate::tr("part-raid-need-more"));
+        } else {
+            imp.erase_raid_row.set_subtitle(&crate::tr("part-raid-sub"));
+        }
+        self.rebuild_raid_disk_checkboxes(state);
 
         *imp.part_choices.borrow_mut() = part_choices;
         let p_refs: Vec<&str> = part_labels.iter().map(String::as_str).collect();
@@ -4369,9 +4491,337 @@ impl PartitionPage {
     }
 
     fn revert_changes(&self, state: &SharedState) {
-        state.borrow_mut().request.storage.operations.clear();
+        {
+            let mut st = state.borrow_mut();
+            st.request.storage.operations.clear();
+            st.request.storage.manual_raid_ops.clear();
+            st.request.storage.manual_lvm_ops.clear();
+        }
+        self.imp().manual_lv_mounts.borrow_mut().clear();
         let probe = state.borrow().probe.clone();
         self.sync_from_probe(&probe, state);
+    }
+
+    fn collect_manual_block_devices(&self, state: &SharedState) -> Vec<String> {
+        let mut devs = Vec::new();
+        let st = state.borrow();
+        for d in &st.probe.disks {
+            if d.is_live_media {
+                continue;
+            }
+            for p in &d.partitions {
+                if !p.path.is_empty() && !devs.contains(&p.path) {
+                    devs.push(p.path.clone());
+                }
+            }
+            if !devs.contains(&d.path) {
+                devs.push(d.path.clone());
+            }
+        }
+        for arr in &st.probe.raid_arrays {
+            if !devs.contains(&arr.path) {
+                devs.push(arr.path.clone());
+            }
+        }
+        for op in &st.request.storage.manual_raid_ops {
+            if let ManualRaidOp::Create { name, .. } = op {
+                let p = format!("/dev/md/{}", name.trim());
+                if !devs.contains(&p) {
+                    devs.push(p);
+                }
+            }
+        }
+        devs
+    }
+
+    fn collect_manual_vg_names(&self, state: &SharedState) -> Vec<String> {
+        let mut vgs = Vec::new();
+        let st = state.borrow();
+        for vg in &st.probe.lvm_vgs {
+            if !vgs.contains(&vg.name) {
+                vgs.push(vg.name.clone());
+            }
+        }
+        for op in &st.request.storage.manual_lvm_ops {
+            if let ManualLvmOp::VgCreate { vg_name, .. } = op {
+                if !vgs.contains(vg_name) {
+                    vgs.push(vg_name.clone());
+                }
+            }
+        }
+        vgs
+    }
+
+    fn open_manual_raid_dialog(&self, state: &SharedState) {
+        let devices = self.collect_manual_block_devices(state);
+        if devices.len() < 2 {
+            let dlg = adw::AlertDialog::builder()
+                .heading("Create Software RAID")
+                .body("At least 2 non-live disks or partitions are required.")
+                .build();
+            dlg.add_response("ok", "OK");
+            dlg.present(Some(self));
+            return;
+        }
+        let body = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(10)
+            .build();
+        let name_entry = adw::EntryRow::builder()
+            .title("Array Name")
+            .text("parch_root")
+            .build();
+        let level_labels: Vec<&str> = RaidLevel::SELECTABLE.iter().map(RaidLevel::label).collect();
+        let level_row = adw::ComboRow::builder()
+            .title("RAID Level")
+            .model(&gtk4::StringList::new(&level_labels))
+            .selected(1)
+            .build();
+        let list = gtk4::ListBox::builder()
+            .selection_mode(gtk4::SelectionMode::None)
+            .build();
+        list.add_css_class("boxed-list");
+        list.append(&name_entry);
+        list.append(&level_row);
+        body.append(&list);
+
+        let checks_box = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(4)
+            .build();
+        let mut checks = Vec::new();
+        for (idx, dev) in devices.iter().enumerate() {
+            let cb = gtk4::CheckButton::builder()
+                .label(dev)
+                .active(idx < 2)
+                .build();
+            checks_box.append(&cb);
+            checks.push((dev.clone(), cb));
+        }
+        body.append(&checks_box);
+
+        let dlg = adw::AlertDialog::builder()
+            .heading("Create Software RAID (mdadm)")
+            .extra_child(&body)
+            .build();
+        dlg.add_response("cancel", "Cancel");
+        dlg.add_response("create", "Queue RAID Array");
+        dlg.set_response_appearance("create", adw::ResponseAppearance::Suggested);
+        let obj_c = self.clone();
+        let st_c = Rc::clone(state);
+        dlg.connect_response(None, move |_, resp| {
+            if resp != "create" {
+                return;
+            }
+            let level = RaidLevel::SELECTABLE
+                .get(level_row.selected() as usize)
+                .copied()
+                .unwrap_or(RaidLevel::Raid1);
+            let members: Vec<String> = checks
+                .iter()
+                .filter(|(_, cb)| cb.is_active())
+                .map(|(p, _)| p.clone())
+                .collect();
+            if members.len() < level.min_disks() {
+                return;
+            }
+            let name = name_entry.text().trim().to_string();
+            st_c.borrow_mut()
+                .request
+                .storage
+                .manual_raid_ops
+                .push(ManualRaidOp::Create {
+                    name: if name.is_empty() {
+                        "parch_root".to_string()
+                    } else {
+                        name
+                    },
+                    level,
+                    members,
+                });
+            obj_c.imp().revert_btn.set_sensitive(true);
+            obj_c.sync_targets(&st_c);
+        });
+        dlg.present(Some(self));
+    }
+
+    fn open_manual_vg_dialog(&self, state: &SharedState) {
+        let devices = self.collect_manual_block_devices(state);
+        if devices.is_empty() {
+            let dlg = adw::AlertDialog::builder()
+                .heading("Create LVM Volume Group")
+                .body("No eligible non-live disks, partitions, or RAID arrays found.")
+                .build();
+            dlg.add_response("ok", "OK");
+            dlg.present(Some(self));
+            return;
+        }
+        let body = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(10)
+            .build();
+        let vg_entry = adw::EntryRow::builder()
+            .title("Volume Group Name")
+            .text("vgparch")
+            .build();
+        let list = gtk4::ListBox::builder()
+            .selection_mode(gtk4::SelectionMode::None)
+            .build();
+        list.add_css_class("boxed-list");
+        list.append(&vg_entry);
+        body.append(&list);
+
+        let checks_box = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(4)
+            .build();
+        let mut checks = Vec::new();
+        for (idx, dev) in devices.iter().enumerate() {
+            let cb = gtk4::CheckButton::builder()
+                .label(dev)
+                .active(idx == 0)
+                .build();
+            checks_box.append(&cb);
+            checks.push((dev.clone(), cb));
+        }
+        body.append(&checks_box);
+
+        let dlg = adw::AlertDialog::builder()
+            .heading("Create LVM Volume Group")
+            .extra_child(&body)
+            .build();
+        dlg.add_response("cancel", "Cancel");
+        dlg.add_response("create", "Queue VG");
+        dlg.set_response_appearance("create", adw::ResponseAppearance::Suggested);
+        let obj_c = self.clone();
+        let st_c = Rc::clone(state);
+        dlg.connect_response(None, move |_, resp| {
+            if resp != "create" {
+                return;
+            }
+            let pvs: Vec<String> = checks
+                .iter()
+                .filter(|(_, cb)| cb.is_active())
+                .map(|(p, _)| p.clone())
+                .collect();
+            let vg_name = vg_entry.text().trim().to_string();
+            if pvs.is_empty() || vg_name.is_empty() {
+                return;
+            }
+            st_c.borrow_mut()
+                .request
+                .storage
+                .manual_lvm_ops
+                .push(ManualLvmOp::VgCreate { vg_name, pvs });
+            obj_c.imp().revert_btn.set_sensitive(true);
+            obj_c.sync_targets(&st_c);
+        });
+        dlg.present(Some(self));
+    }
+
+    fn open_manual_lv_dialog(&self, state: &SharedState) {
+        let vgs = self.collect_manual_vg_names(state);
+        if vgs.is_empty() {
+            let dlg = adw::AlertDialog::builder()
+                .heading("Create LVM Logical Volume")
+                .body("Create or detect a Volume Group (VG) first.")
+                .build();
+            dlg.add_response("ok", "OK");
+            dlg.present(Some(self));
+            return;
+        }
+        let vg_refs: Vec<&str> = vgs.iter().map(String::as_str).collect();
+        let vg_row = adw::ComboRow::builder()
+            .title("Volume Group")
+            .model(&gtk4::StringList::new(&vg_refs))
+            .build();
+        let lv_entry = adw::EntryRow::builder()
+            .title("Logical Volume Name")
+            .text("root")
+            .build();
+        let size_row = adw::SpinRow::with_range(0.0, 16384.0, 1.0);
+        size_row.set_title("Size (GiB, 0 = 100%FREE)");
+        size_row.set_value(0.0);
+        let fs_row = adw::ComboRow::builder()
+            .title("Filesystem")
+            .model(&gtk4::StringList::new(&["btrfs", "ext4", "xfs", "swap"]))
+            .selected(0)
+            .build();
+        let mp_row = adw::ComboRow::builder()
+            .title("Mountpoint")
+            .model(&gtk4::StringList::new(&["/", "/home", "swap", "(none)"]))
+            .selected(0)
+            .build();
+        let list = gtk4::ListBox::builder()
+            .selection_mode(gtk4::SelectionMode::None)
+            .build();
+        list.add_css_class("boxed-list");
+        list.append(&vg_row);
+        list.append(&lv_entry);
+        list.append(&size_row);
+        list.append(&fs_row);
+        list.append(&mp_row);
+
+        let dlg = adw::AlertDialog::builder()
+            .heading("Create LVM Logical Volume")
+            .extra_child(&list)
+            .build();
+        dlg.add_response("cancel", "Cancel");
+        dlg.add_response("create", "Queue LV");
+        dlg.set_response_appearance("create", adw::ResponseAppearance::Suggested);
+        let obj_c = self.clone();
+        let st_c = Rc::clone(state);
+        let vgs_c = vgs.clone();
+        dlg.connect_response(None, move |_, resp| {
+            if resp != "create" {
+                return;
+            }
+            let Some(vg_name) = vgs_c.get(vg_row.selected() as usize).cloned() else {
+                return;
+            };
+            let lv_name = lv_entry.text().trim().to_string();
+            if lv_name.is_empty() {
+                return;
+            }
+            let size_gib = size_row.value().round() as u64;
+            let use_all_free = size_gib == 0;
+            let filesystem = match fs_row.selected() {
+                1 => "ext4",
+                2 => "xfs",
+                3 => "swap",
+                _ => "btrfs",
+            }
+            .to_string();
+            let mp = match mp_row.selected() {
+                0 => "/",
+                1 => "/home",
+                2 => "swap",
+                _ => "",
+            };
+            let lv_path = format!("/dev/{vg_name}/{lv_name}");
+            st_c.borrow_mut()
+                .request
+                .storage
+                .manual_lvm_ops
+                .push(ManualLvmOp::LvCreate {
+                    vg_name,
+                    lv_name,
+                    size_mib: size_gib.saturating_mul(1024),
+                    use_all_free,
+                    filesystem: filesystem.clone(),
+                    label: String::new(),
+                });
+            if !mp.is_empty() {
+                obj_c
+                    .imp()
+                    .manual_lv_mounts
+                    .borrow_mut()
+                    .insert(mp.to_string(), (lv_path, filesystem));
+            }
+            obj_c.imp().revert_btn.set_sensitive(true);
+            obj_c.sync_targets(&st_c);
+        });
+        dlg.present(Some(self));
     }
 
     fn chosen_refresh_part(&self, row: &adw::ComboRow) -> String {
@@ -4381,6 +4831,45 @@ impl PartitionPage {
             .get(row.selected() as usize)
             .cloned()
             .unwrap_or_default()
+    }
+
+    fn rebuild_raid_disk_checkboxes(&self, state: &SharedState) {
+        let imp = self.imp();
+        while let Some(child) = imp.erase_raid_disks_box.first_child() {
+            imp.erase_raid_disks_box.remove(&child);
+        }
+        let el_disks = imp.eligible_disks.borrow().clone();
+        let mut selected = imp.raid_selected_disks.borrow_mut();
+        selected.retain(|p| el_disks.iter().any(|d| &d.path == p));
+        if selected.is_empty() && el_disks.len() >= 2 {
+            selected.insert(el_disks[0].path.clone());
+            selected.insert(el_disks[1].path.clone());
+        }
+        drop(selected);
+
+        for d in &el_disks {
+            let label = format!("{} ({})", d.path, format_gib(d.size_bytes));
+            let is_active = imp.raid_selected_disks.borrow().contains(&d.path);
+            let cb = gtk4::CheckButton::builder()
+                .label(&label)
+                .active(is_active)
+                .build();
+            let obj_c = self.clone();
+            let st_c = Rc::clone(state);
+            let path_c = d.path.clone();
+            cb.connect_toggled(move |btn| {
+                {
+                    let mut sel = obj_c.imp().raid_selected_disks.borrow_mut();
+                    if btn.is_active() {
+                        sel.insert(path_c.clone());
+                    } else {
+                        sel.remove(&path_c);
+                    }
+                }
+                obj_c.sync_targets(&st_c);
+            });
+            imp.erase_raid_disks_box.append(&cb);
+        }
     }
 
     pub fn sync_targets(&self, state: &SharedState) {
@@ -4423,10 +4912,92 @@ impl PartitionPage {
         st.request.storage.encrypt = imp.encrypt_row.is_active();
         st.request.storage.luks_passphrase = imp.luks_pass_row.text().to_string();
         st.request.storage.erase_separate_home = imp.erase_home_row.is_active();
+        st.request.storage.erase_use_lvm = imp.erase_lvm_row.is_active();
+        let vg_text = imp.erase_vg_name_row.text().trim().to_string();
+        st.request.storage.erase_vg_name = if vg_text.is_empty() {
+            "vgparch".to_string()
+        } else {
+            vg_text
+        };
+        st.request.storage.raid_enabled = imp.erase_raid_row.is_active();
+        st.request.storage.raid_level = if st.request.storage.raid_enabled {
+            RaidLevel::SELECTABLE
+                .get(imp.erase_raid_level_row.selected() as usize)
+                .copied()
+                .unwrap_or(RaidLevel::Raid1)
+        } else {
+            RaidLevel::None
+        };
+        st.request.storage.raid_disks = imp.raid_selected_disks.borrow().iter().cloned().collect();
         let root_spin_mib = (imp.erase_root_size_row.value() * 1024.0).round() as u64;
         st.request.storage.erase_root_size_mib = root_spin_mib.max(12_288);
 
-        if !st.request.storage.target_disk.is_empty() {
+        let will_need_lvm = st.request.storage.erase_use_lvm
+            || (st.request.storage.encrypt
+                && (st.request.storage.swap_mode.is_partition()
+                    || st.request.storage.erase_separate_home))
+            || (st.request.storage.raid_enabled
+                && (st.request.storage.swap_mode.is_partition()
+                    || st.request.storage.erase_separate_home));
+        let show_boot_notice = is_uefi
+            && st.request.parch.bootloader == BootloaderBackend::Refind
+            && (st.request.storage.encrypt || will_need_lvm || st.request.storage.raid_enabled);
+        imp.erase_bootloader_notice_row
+            .set_visible(show_boot_notice);
+
+        if st.request.storage.raid_enabled && !st.request.storage.raid_disks.is_empty() {
+            let member_mib: Vec<u64> = st
+                .request
+                .storage
+                .raid_disks
+                .iter()
+                .filter_map(|p| {
+                    el_disks
+                        .iter()
+                        .find(|d| &d.path == p)
+                        .map(|d| d.size_bytes / (1024 * 1024))
+                })
+                .collect();
+            let usable_mib = st.request.storage.raid_level.usable_size_mib(&member_mib);
+            let efi_txt = if is_uefi {
+                let efi_mib = get_u64(&st.cfg, "partition", "efi_size_mib", 512);
+                format!("{efi_mib} MiB FAT32 ESP (mirrored) + ")
+            } else {
+                String::new()
+            };
+            let boot_txt = if show_boot_notice {
+                "1.0 GiB ext4 /boot + "
+            } else {
+                ""
+            };
+            let enc_txt = if st.request.storage.encrypt {
+                " -> LUKS2"
+            } else {
+                ""
+            };
+            let lvm_txt = if will_need_lvm {
+                format!(" -> LVM ({})", st.request.storage.erase_vg_name)
+            } else {
+                String::new()
+            };
+            let need_min = st.request.storage.raid_level.min_disks();
+            let sel_n = st.request.storage.raid_disks.len();
+            let preview = if sel_n < need_min {
+                format!(
+                    "{} needs at least {need_min} disks (currently selected: {sel_n}).",
+                    st.request.storage.raid_level.label()
+                )
+            } else {
+                format!(
+                    "{efi_txt}{boot_txt}{} [{} | ~{} usable]{enc_txt}{lvm_txt} -> {}",
+                    st.request.storage.raid_level.label(),
+                    st.request.storage.raid_disks.join(", "),
+                    format_mib(usable_mib),
+                    st.request.storage.filesystem.as_str()
+                )
+            };
+            imp.erase_preview_row.set_subtitle(&preview);
+        } else if !st.request.storage.target_disk.is_empty() {
             let efi_mib = if is_uefi {
                 get_u64(&st.cfg, "partition", "efi_size_mib", 512)
             } else {
@@ -4501,19 +5072,33 @@ impl PartitionPage {
             let preview_body = match (
                 st.request.storage.swap_mode.is_partition(),
                 st.request.storage.encrypt,
+                st.request.storage.erase_use_lvm,
             ) {
-                (true, true) => {
+                (true, true, _) => {
                     let hib = if st.request.storage.swap_mode.is_hibernate() {
                         " hibernate"
                     } else {
                         ""
                     };
                     format!(
-                        "{efi_txt}LUKS2(LVM: {} swap{hib} LV + {main_txt})",
+                        "{efi_txt}LUKS2(LVM {}: {} swap{hib} LV + {main_txt})",
+                        st.request.storage.erase_vg_name,
                         format_mib(swap_mib)
                     )
                 }
-                (true, false) => {
+                (true, false, true) => {
+                    let hib = if st.request.storage.swap_mode.is_hibernate() {
+                        " hibernate"
+                    } else {
+                        ""
+                    };
+                    format!(
+                        "{efi_txt}LVM {}: {} swap{hib} LV + {main_txt}",
+                        st.request.storage.erase_vg_name,
+                        format_mib(swap_mib)
+                    )
+                }
+                (true, false, false) => {
                     let hib = if st.request.storage.swap_mode.is_hibernate() {
                         " hibernate"
                     } else {
@@ -4524,10 +5109,25 @@ impl PartitionPage {
                         format_mib(swap_mib)
                     )
                 }
-                (false, true) if sep_home => {
-                    format!("{efi_txt}LUKS2(LVM: {main_txt})")
+                (false, true, true) => {
+                    format!(
+                        "{efi_txt}LUKS2(LVM {}: {main_txt})",
+                        st.request.storage.erase_vg_name
+                    )
                 }
-                (false, _) => format!("{efi_txt}{enc_txt}{main_txt}{enc_end}"),
+                (false, true, false) if sep_home => {
+                    format!(
+                        "{efi_txt}LUKS2(LVM {}: {main_txt})",
+                        st.request.storage.erase_vg_name
+                    )
+                }
+                (false, false, true) => {
+                    format!(
+                        "{efi_txt}LVM {}: {main_txt}",
+                        st.request.storage.erase_vg_name
+                    )
+                }
+                (false, _, false) => format!("{efi_txt}{enc_txt}{main_txt}{enc_end}"),
             };
             imp.erase_preview_row.set_subtitle(&format!(
                 "On {}: {preview_body}",
@@ -4862,6 +5462,60 @@ impl PartitionPage {
                             _ => {}
                         }
                     }
+                }
+                for (mp, (lv_path, fs_s)) in imp.manual_lv_mounts.borrow().iter() {
+                    match mp.as_str() {
+                        "/" => {
+                            manual.root_partition = lv_path.clone();
+                            manual.root_filesystem = if fs_s == "ext4" {
+                                FilesystemType::Ext4
+                            } else {
+                                FilesystemType::Btrfs
+                            };
+                            manual.format_root = false;
+                        }
+                        "/home" => {
+                            manual.home_partition = lv_path.clone();
+                            manual.format_home = false;
+                        }
+                        "swap" => {
+                            manual.swap_partition = lv_path.clone();
+                        }
+                        _ => {}
+                    }
+                }
+                let mut lvm_raid_parts = Vec::new();
+                for arr in &st.probe.raid_arrays {
+                    lvm_raid_parts.push(format!("{} ({})", arr.path, arr.level));
+                }
+                for vg in &st.probe.lvm_vgs {
+                    lvm_raid_parts.push(format!("VG {}", vg.name));
+                }
+                for op in &st.request.storage.manual_raid_ops {
+                    if let ManualRaidOp::Create { name, level, .. } = op {
+                        lvm_raid_parts.push(format!("Queued /dev/md/{name} ({})", level.label()));
+                    }
+                }
+                for op in &st.request.storage.manual_lvm_ops {
+                    match op {
+                        ManualLvmOp::VgCreate { vg_name, pvs } => {
+                            lvm_raid_parts
+                                .push(format!("Queued VG {vg_name} ({})", pvs.join(", ")));
+                        }
+                        ManualLvmOp::LvCreate {
+                            vg_name, lv_name, ..
+                        } => {
+                            lvm_raid_parts.push(format!("Queued LV /dev/{vg_name}/{lv_name}"));
+                        }
+                        _ => {}
+                    }
+                }
+                if lvm_raid_parts.is_empty() {
+                    imp.manual_lvm_raid_summary_row
+                        .set_subtitle(&crate::tr("part-manual-lvm-raid-empty"));
+                } else {
+                    imp.manual_lvm_raid_summary_row
+                        .set_subtitle(&lvm_raid_parts.join(" | "));
                 }
                 let root_ok = !manual.root_partition.is_empty();
                 let efi_ok = !is_uefi || !manual.efi_partition.is_empty();

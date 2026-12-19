@@ -1551,7 +1551,7 @@ fn render_mkinitcpio_conf(
                     .position(|x| {
                         matches!(
                             x.as_str(),
-                            "encrypt" | "sd-encrypt" | "lvm2" | "filesystems"
+                            "mdadm_udev" | "encrypt" | "sd-encrypt" | "lvm2" | "filesystems"
                         )
                     })
                     .unwrap_or(existing.len());
@@ -1561,7 +1561,7 @@ fn render_mkinitcpio_conf(
                 let hs = (*h).to_string();
                 if !existing.contains(&hs) {
                     if let Some(idx) = existing.iter().position(|x| x == "filesystems") {
-                        let pos = if *h == "encrypt" || *h == "lvm2" {
+                        let pos = if matches!(*h, "mdadm_udev" | "encrypt" | "lvm2") {
                             idx
                         } else {
                             idx + 1
@@ -1570,6 +1570,33 @@ fn render_mkinitcpio_conf(
                     } else {
                         existing.push(hs);
                     }
+                }
+            }
+            // Ensure `mdadm_udev` precedes `encrypt`, `sd-encrypt`, `lvm2`, and `filesystems`
+            if let (Some(md_idx), Some(after_idx)) = (
+                existing.iter().position(|x| x == "mdadm_udev"),
+                existing.iter().position(|x| {
+                    matches!(
+                        x.as_str(),
+                        "encrypt" | "sd-encrypt" | "lvm2" | "filesystems"
+                    )
+                }),
+            ) {
+                if md_idx > after_idx {
+                    let md = existing.remove(md_idx);
+                    existing.insert(after_idx, md);
+                }
+            }
+            // Ensure `encrypt` precedes `lvm2` so LUKS unlocks before LVM activation
+            if let (Some(enc_idx), Some(lvm_idx)) = (
+                existing
+                    .iter()
+                    .position(|x| x == "encrypt" || x == "sd-encrypt"),
+                existing.iter().position(|x| x == "lvm2"),
+            ) {
+                if enc_idx > lvm_idx {
+                    let enc = existing.remove(enc_idx);
+                    existing.insert(lvm_idx, enc);
                 }
             }
             // Ensure `plymouth` precedes `encrypt`/`sd-encrypt` so LUKS prompt renders inside splash
@@ -1616,6 +1643,9 @@ pub fn configure_mkinitcpio_and_bootloader(
     let mkinit_conf = ctx.target_root.join("etc/mkinitcpio.conf");
     let plymouth_active = configure_target_plymouth(request, probe, cfg, ctx)?;
     let mut extra_hooks = Vec::new();
+    if !prepared.raid_devices.is_empty() {
+        extra_hooks.push("mdadm_udev");
+    }
     if !prepared.luks_mapper_name.is_empty() {
         extra_hooks.push("encrypt");
     }
@@ -1689,6 +1719,23 @@ pub fn configure_mkinitcpio_and_bootloader(
     }
 
     chroot_run(ctx, &["mkinitcpio", "-P"], None, true)?;
+
+    if !prepared.lvm_vg_name.is_empty() {
+        let _ = chroot_run(
+            ctx,
+            &["systemctl", "enable", "lvm2-monitor.service"],
+            None,
+            false,
+        );
+    }
+    if !prepared.raid_devices.is_empty() {
+        let _ = chroot_run(
+            ctx,
+            &["systemctl", "enable", "mdmonitor.service"],
+            None,
+            false,
+        );
+    }
 
     let mut cmdline = vec!["quiet".to_string(), "loglevel=3".to_string()];
     if plymouth_active {
@@ -1770,6 +1817,7 @@ pub fn configure_mkinitcpio_and_bootloader(
                 cmdline.join(" ")
             );
             write_target_file(ctx, "boot/refind_linux.conf", &refind_linux, None)?;
+            sync_secondary_efi_partitions(prepared, ctx);
             remove_target_packages_if_installed(
                 ctx,
                 &["parch-grub", "parch-grub-theme", "grub"],
@@ -2521,11 +2569,18 @@ fn render_grub_default_config(
     cmdline_str: &str,
     timeout_s: u64,
     need_cryptodisk: bool,
+    preload_modules: &[&str],
 ) -> String {
     let timeout_style = if timeout_s == 0 { "hidden" } else { "menu" };
     let mut updated = Vec::new();
-    let (mut seen_cmd, mut seen_to, mut seen_style, mut seen_prober, mut seen_crypto) =
-        (false, false, false, false, false);
+    let (
+        mut seen_cmd,
+        mut seen_to,
+        mut seen_style,
+        mut seen_prober,
+        mut seen_crypto,
+        mut seen_preload,
+    ) = (false, false, false, false, false, false);
     for line in existing.lines() {
         let trimmed = line.trim_start();
         if trimmed.starts_with("GRUB_CMDLINE_LINUX_DEFAULT=") {
@@ -2550,6 +2605,22 @@ fn render_grub_default_config(
         {
             updated.push("GRUB_ENABLE_CRYPTODISK=y".to_string());
             seen_crypto = true;
+        } else if !preload_modules.is_empty()
+            && (trimmed.starts_with("GRUB_PRELOAD_MODULES=")
+                || trimmed.starts_with("#GRUB_PRELOAD_MODULES="))
+        {
+            let val = trimmed
+                .split_once('=')
+                .map(|(_, v)| v.trim().trim_matches('"').trim_matches('\''))
+                .unwrap_or("");
+            let mut mods: Vec<String> = val.split_whitespace().map(str::to_string).collect();
+            for m in preload_modules {
+                if !mods.iter().any(|x| x == m) {
+                    mods.push((*m).to_string());
+                }
+            }
+            updated.push(format!("GRUB_PRELOAD_MODULES=\"{}\"", mods.join(" ")));
+            seen_preload = true;
         } else {
             updated.push(line.to_string());
         }
@@ -2568,6 +2639,12 @@ fn render_grub_default_config(
     }
     if need_cryptodisk && !seen_crypto {
         updated.push("GRUB_ENABLE_CRYPTODISK=y".to_string());
+    }
+    if !preload_modules.is_empty() && !seen_preload {
+        updated.push(format!(
+            "GRUB_PRELOAD_MODULES=\"{}\"",
+            preload_modules.join(" ")
+        ));
     }
     format!("{}\n", updated.join("\n"))
 }
@@ -2599,10 +2676,17 @@ fn install_grub(
     let cmdline_str = cmdline.join(" ");
     let need_cryptodisk =
         !prepared.luks_backing_partition.is_empty() && prepared.boot_partition.is_empty();
+    let mut preload_modules = Vec::new();
+    if !prepared.raid_devices.is_empty() {
+        preload_modules.push("mdraid1x");
+    }
+    if !prepared.lvm_vg_name.is_empty() {
+        preload_modules.push("lvm");
+    }
     let grub_default = ctx.target_root.join("etc/default/grub");
     if ctx.dry_run {
         ctx.log(&format!(
-            "[dry-run] Would configure GRUB cmdline: {cmdline_str} (GRUB_TIMEOUT={effective_timeout_s})"
+            "[dry-run] Would configure GRUB cmdline: {cmdline_str} (GRUB_TIMEOUT={effective_timeout_s}, preload={preload_modules:?})"
         ));
     } else {
         let existing = if grub_default.is_file() {
@@ -2615,6 +2699,7 @@ fn install_grub(
             &cmdline_str,
             effective_timeout_s,
             need_cryptodisk,
+            &preload_modules,
         );
         if let Some(p) = grub_default.parent() {
             fs::create_dir_all(p)?;
@@ -2644,23 +2729,23 @@ fn install_grub(
             grub_args.push("--no-nvram");
         }
         chroot_run(ctx, &grub_args, None, true)?;
+        sync_secondary_efi_partitions(prepared, ctx);
     } else {
-        let target_disk = if !request.storage.target_disk.is_empty() {
-            request.storage.target_disk.clone()
+        let bios_disks: Vec<String> = if !prepared.raid_member_disks.is_empty() {
+            prepared.raid_member_disks.clone()
+        } else if !request.storage.target_disk.is_empty() {
+            vec![request.storage.target_disk.clone()]
         } else {
-            parent_disk_path(&prepared.root_partition)
+            vec![parent_disk_path(&prepared.root_partition)]
         };
-        chroot_run(
-            ctx,
-            &[
-                "grub-install",
-                "--target=i386-pc",
-                "--recheck",
-                &target_disk,
-            ],
-            None,
-            true,
-        )?;
+        for target_disk in &bios_disks {
+            chroot_run(
+                ctx,
+                &["grub-install", "--target=i386-pc", "--recheck", target_disk],
+                None,
+                true,
+            )?;
+        }
     }
 
     chroot_run(
@@ -2671,6 +2756,42 @@ fn install_grub(
     )?;
     remove_target_packages_if_installed(ctx, &["parch-refind", "refind"], "rEFInd", cfg);
     Ok(())
+}
+
+fn sync_secondary_efi_partitions(prepared: &PreparedTarget, ctx: &MountContext) {
+    if prepared.secondary_efi_partitions.is_empty() {
+        return;
+    }
+    let primary_efi_dir = ctx.target_root.join("boot/efi");
+    let src_arg = format!("{}/", primary_efi_dir.display());
+    for sec_part in &prepared.secondary_efi_partitions {
+        if ctx.dry_run {
+            ctx.log(&format!(
+                "[dry-run] Would clone ESP contents from /boot/efi to secondary RAID ESP {sec_part}"
+            ));
+            continue;
+        }
+        let tmp_mnt = Path::new("/run/parch-esp-clone");
+        let tmp_s = tmp_mnt.to_string_lossy().to_string();
+        let _ = ctx.run("umount", &[&tmp_s], None, false);
+        if fs::create_dir_all(tmp_mnt).is_err() {
+            continue;
+        }
+        if ctx
+            .run("mount", &[sec_part, &tmp_s], None, false)
+            .is_ok_and(|o| o.code == 0)
+        {
+            let dst_arg = format!("{}/", tmp_mnt.display());
+            let _ = ctx.run(
+                "rsync",
+                &["-a", "--delete", &src_arg, &dst_arg],
+                None,
+                false,
+            );
+            let _ = ctx.run("sync", &[], None, false);
+            let _ = ctx.run("umount", &[&tmp_s], None, false);
+        }
+    }
 }
 
 fn expand_user_var(input: &str, username: &str) -> String {
@@ -2857,6 +2978,7 @@ pub fn run_post_install_cleanup(cfg: &Value, ctx: &MountContext) -> Result<()> {
                 "efibootmgr",
                 "f2fs-tools",
                 "lvm2",
+                "mdadm",
                 "os-prober",
                 "xfsprogs",
             ];
@@ -3113,17 +3235,27 @@ mod tests {
         assert_eq!(resolve_grub_timeout(5, &req, &probe, &prepared, &ctx), 5);
 
         let raw = "GRUB_DEFAULT=0\nGRUB_TIMEOUT=5\nGRUB_TIMEOUT_STYLE=menu\nGRUB_CMDLINE_LINUX_DEFAULT=\"quiet\"\n#GRUB_ENABLE_CRYPTODISK=y\n#GRUB_DISABLE_OS_PROBER=false\n";
-        let single_rendered = render_grub_default_config(raw, "quiet splash", 0, false);
+        let single_rendered = render_grub_default_config(raw, "quiet splash", 0, false, &[]);
         assert!(single_rendered.contains("GRUB_TIMEOUT=0\n"));
         assert!(single_rendered.contains("GRUB_TIMEOUT_STYLE=hidden\n"));
         assert!(single_rendered.contains("GRUB_DISABLE_OS_PROBER=false\n"));
         assert!(single_rendered.contains("#GRUB_ENABLE_CRYPTODISK=y\n"));
 
-        let dual_luks_rendered = render_grub_default_config(raw, "quiet splash", 5, true);
+        let dual_luks_rendered = render_grub_default_config(raw, "quiet splash", 5, true, &[]);
         assert!(dual_luks_rendered.contains("GRUB_TIMEOUT=5\n"));
         assert!(dual_luks_rendered.contains("GRUB_TIMEOUT_STYLE=menu\n"));
         assert!(dual_luks_rendered.contains("GRUB_DISABLE_OS_PROBER=false\n"));
         assert!(dual_luks_rendered.contains("\nGRUB_ENABLE_CRYPTODISK=y\n"));
+
+        let raid_lvm_rendered = render_grub_default_config(
+            "GRUB_PRELOAD_MODULES=\"part_gpt part_msdos\"\n",
+            "quiet",
+            5,
+            false,
+            &["mdraid1x", "lvm"],
+        );
+        assert!(raid_lvm_rendered
+            .contains("GRUB_PRELOAD_MODULES=\"part_gpt part_msdos mdraid1x lvm\"\n"));
 
         let _ = fs::remove_dir_all(&tmp);
     }
@@ -3169,6 +3301,15 @@ mod tests {
         assert!(rendered.contains(
             "HOOKS=(base udev modconf kms block plymouth keyboard encrypt lvm2 filesystems)"
         ));
+
+        let raid_rendered =
+            render_mkinitcpio_conf(raw, &[], &["mdadm_udev", "encrypt", "lvm2", "resume"], true);
+        assert!(
+            raid_rendered.contains(
+                "HOOKS=(base udev modconf kms block plymouth mdadm_udev keyboard encrypt lvm2 filesystems resume)"
+            ),
+            "unexpected raid hooks: {raid_rendered}"
+        );
     }
 
     #[test]

@@ -104,6 +104,52 @@ template $ParchPartitionPage : Adw.Bin {
             visible: false;
           }
 
+          Adw.SwitchRow erase_lvm_row {
+            title: "Use LVM (Logical Volume Manager)";
+            subtitle: "Place system volumes inside a flexible LVM2 volume group.";
+          }
+
+          Adw.EntryRow erase_vg_name_row {
+            title: "Volume Group Name";
+            text: "vgparch";
+            visible: false;
+          }
+
+          Adw.SwitchRow erase_raid_row {
+            title: "Use Software RAID (mdadm)";
+            subtitle: "Combine multiple disks into a single RAID 0, 1, 5, 6, or 10 array.";
+          }
+
+          Adw.ComboRow erase_raid_level_row {
+            title: "RAID Level";
+            use-subtitle: true;
+            visible: false;
+          }
+
+          Adw.ActionRow erase_raid_disks_row {
+            title: "RAID Member Disks";
+            subtitle: "Select the disks to include in the array.";
+            visible: false;
+
+            [suffix]
+            Box erase_raid_disks_box {
+              orientation: vertical;
+              spacing: 4;
+              valign: center;
+            }
+          }
+
+          Adw.ActionRow erase_bootloader_notice_row {
+            title: "Boot Partition Notice";
+            subtitle: "A separate plain /boot partition (1 GiB) will be created for rEFInd.";
+            visible: false;
+
+            [prefix]
+            Image {
+              icon-name: "dialog-information-symbolic";
+            }
+          }
+
           Adw.ActionRow erase_preview_row {
             title: "Planned Layout Preview";
             subtitle: "Select a disk to preview partition table and subvolumes.";
@@ -345,6 +391,39 @@ template $ParchPartitionPage : Adw.Bin {
 
             accessibility {
               label: "Partitions and Free Space";
+            }
+          }
+
+          Adw.PreferencesGroup manual_lvm_raid_group {
+            title: "LVM and Software RAID";
+
+            Adw.ActionRow manual_lvm_raid_summary_row {
+              title: "Detected and Queued Arrays / Volumes";
+              subtitle: "No LVM volume groups or mdadm RAID arrays detected.";
+            }
+
+            Adw.ActionRow {
+              title: "Manage Volumes";
+              subtitle: "Queue Software RAID arrays or LVM volume groups and logical volumes.";
+
+              [suffix]
+              Box {
+                orientation: horizontal;
+                spacing: 6;
+                valign: center;
+
+                Button manual_raid_btn {
+                  label: "Create RAID";
+                }
+
+                Button manual_vg_btn {
+                  label: "Create VG";
+                }
+
+                Button manual_lv_btn {
+                  label: "Create LV";
+                }
+              }
             }
           }
 

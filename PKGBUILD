@@ -16,6 +16,7 @@ depends=(
   'e2fsprogs'
   'gptfdisk'
   'lvm2'
+  'mdadm'
   'efibootmgr'
   'os-prober'
   'parted'
