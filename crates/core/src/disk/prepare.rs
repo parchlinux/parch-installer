@@ -453,8 +453,8 @@ pub fn prepare_storage(
                 teardown_block_device(ctx, &plan.refresh_root_partition);
                 teardown_block_device(ctx, &hm.new_home_partition);
 
-                let src_mnt = Path::new("/run/parch-refresh-home-src");
-                let dst_mnt = Path::new("/run/parch-refresh-home-dst");
+                let src_mnt = Path::new("/tmp/parch-refresh-home-src");
+                let dst_mnt = Path::new("/tmp/parch-refresh-home-dst");
                 ensure_clean_temp_mount(ctx, src_mnt)?;
                 ensure_clean_temp_mount(ctx, dst_mnt)?;
                 let src_mnt_s = src_mnt.to_string_lossy().to_string();
@@ -529,7 +529,7 @@ pub fn prepare_storage(
             teardown_block_device(ctx, &plan.refresh_root_partition);
             let has_sep_home = !prepared.home_partition.is_empty();
             if effective_fs == FilesystemType::Btrfs {
-                let top = Path::new("/run/parch-btrfs-refresh");
+                let top = Path::new("/tmp/parch-btrfs-refresh");
                 ensure_clean_temp_mount(ctx, top)?;
                 let top_s = top.to_string_lossy().to_string();
                 ctx.run(

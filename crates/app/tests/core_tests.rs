@@ -835,12 +835,12 @@ fn test_refresh_migrate_home_to_new_partition_dry_run() {
     let idx_mkfs_home = log_str
         .find("mkfs.ext4 -F -L ParchHome /dev/vda3")
         .expect("test operation failed");
-    let idx_rsync = log_str.find("rsync -aHAX --numeric-ids --exclude=/lost+found --exclude=/.* --exclude=/*/.* /run/parch-refresh-home-src/@home/ /run/parch-refresh-home-dst/").expect("test operation failed");
+    let idx_rsync = log_str.find("rsync -aHAX --numeric-ids --exclude=/lost+found --exclude=/.* --exclude=/*/.* /tmp/parch-refresh-home-src/@home/ /tmp/parch-refresh-home-dst/").expect("test operation failed");
     let idx_del_at = log_str
-        .find("btrfs subvolume delete /run/parch-btrfs-refresh/@")
+        .find("btrfs subvolume delete /tmp/parch-btrfs-refresh/@")
         .expect("test operation failed");
     let idx_del_home = log_str
-        .find("btrfs subvolume delete /run/parch-btrfs-refresh/@home")
+        .find("btrfs subvolume delete /tmp/parch-btrfs-refresh/@home")
         .expect("test operation failed");
     assert!(
         idx_mkfs_home < idx_rsync,
@@ -871,7 +871,7 @@ fn test_refresh_migrate_home_to_new_partition_dry_run() {
     });
     prepare_storage(&req_ext4, &probe, &cfg, &mut ctx2).expect("test operation failed");
     let log_str2 = logs2.lock().expect("test operation failed").join("\n");
-    let idx_rsync2 = log_str2.find("rsync -aHAX --numeric-ids --exclude=/lost+found --exclude=/.* --exclude=/*/.* /run/parch-refresh-home-src/home/ /run/parch-refresh-home-dst/").expect("test operation failed");
+    let idx_rsync2 = log_str2.find("rsync -aHAX --numeric-ids --exclude=/lost+found --exclude=/.* --exclude=/*/.* /tmp/parch-refresh-home-src/home/ /tmp/parch-refresh-home-dst/").expect("test operation failed");
     let idx_mkfs_root2 = log_str2
         .find("mkfs.ext4 -F -L ParchRoot /dev/vda2")
         .expect("test operation failed");

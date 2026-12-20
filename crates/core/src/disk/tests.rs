@@ -1,4 +1,3 @@
-
 use super::{parent_disk_path, sanitize_md_name, validate_lvm_vg_name, validate_raid_plan};
 use crate::model::{DiskInfo, RaidLevel, SystemProbe};
 
@@ -120,11 +119,11 @@ fn btrfs_subvolumes_auto_created_and_mounted_dry_run() {
 
     let joined = logs.lock().map(|g| g.join("\n")).unwrap_or_default();
     for expected in [
-        "btrfs subvolume create /run/parch-btrfs-top/@",
-        "btrfs subvolume create /run/parch-btrfs-top/@home",
-        "btrfs subvolume create /run/parch-btrfs-top/@cache",
-        "btrfs subvolume create /run/parch-btrfs-top/@log",
-        "btrfs subvolume create /run/parch-btrfs-top/@swap",
+        "btrfs subvolume create /tmp/parch-btrfs-top/@",
+        "btrfs subvolume create /tmp/parch-btrfs-top/@home",
+        "btrfs subvolume create /tmp/parch-btrfs-top/@cache",
+        "btrfs subvolume create /tmp/parch-btrfs-top/@log",
+        "btrfs subvolume create /tmp/parch-btrfs-top/@swap",
     ] {
         assert!(
             joined.contains(expected),

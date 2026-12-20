@@ -241,8 +241,8 @@ impl InstallerWindow {
         {
             let obj_c = self.clone();
             let st_c = Rc::clone(state);
-            welcome_pg.connect_language_toggle(move || {
-                crate::toggle_language();
+            welcome_pg.connect_language_selected(move |code| {
+                crate::set_language(code);
                 obj_c.apply_translations(&st_c);
             });
         }
@@ -549,7 +549,7 @@ impl InstallerWindow {
 
     fn apply_translations(&self, state: &SharedState) {
         let imp = self.imp();
-        let dir = if crate::is_persian() {
+        let dir = if crate::is_rtl() {
             gtk4::TextDirection::Rtl
         } else {
             gtk4::TextDirection::Ltr
@@ -568,7 +568,7 @@ impl InstallerWindow {
             )
         };
 
-        let win_title = if crate::is_persian() {
+        let win_title = if !crate::is_english() {
             crate::tr_args("window-title-distro", &[("distro", &branding.distro_label)])
         } else {
             branding.window_title.clone()

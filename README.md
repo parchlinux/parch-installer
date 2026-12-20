@@ -20,7 +20,7 @@ The installer uses a privilege-separated architecture: an unprivileged GTK4 UI (
   - Turing+ (`device_id >= 0x1e00`): installs `nvidia-open` stack **only** when Online Mode is active; otherwise stays on in-kernel `nouveau`.
   - Pre-Turing legacy cards: stays on in-kernel `nouveau`.
 - **System tuning & UX:** Plymouth theme configuration, ZRAM, HiDPI autoscale, battery charge limit, RTC mode (`auto`/`localtime`/`utc`), multi-DM autologin (SDDM, Plasma Login, LightDM, GDM), user data migration, and password strength indicator using libadwaita semantic colors.
-- **Multilingual UI & RTL:** Fluent catalogs for English (`en-US`) and Persian (`fa-IR`) with automatic RTL layout.
+- **Multilingual UI & RTL:** Built-in language selector menu supporting English (`en-US`), Persian (`fa-IR`, RTL), German (`de-DE`), and Simplified Chinese (`zh-CN`) via Fluent catalogs.
 - **Extensible workflow & plugins:** Insert declarative `choice:<id>` or script-backed `plugin:<id>` steps into `/etc/parch-installer/`. See [PLUGINS.md](PLUGINS.md) for the full guide.
 
 ---
@@ -67,7 +67,7 @@ parch-installer/
 │   │           ├── bootloader.rs     # Plymouth, mkinitcpio, OS prober, GRUB, rEFInd, ESP/boot sync
 │   │           └── tests.rs          # Sysconfig unit tests
 │   ├── ui/                           # GTK4/libadwaita UI, Blueprint templates, Fluent i18n
-│   │   ├── locales/                  # `en-US.ftl`, `fa-IR.ftl`
+│   │   ├── locales/                  # `en-US.ftl`, `fa-IR.ftl`, `de-DE.ftl`, `zh-CN.ftl`
 │   │   ├── resources/                # `blp/`, `style.css`, `assets/`, `resources.gresource.xml`
 │   │   └── src/
 │   │       ├── lib.rs                # `APP_ID`, `InstallerState`, resource registration
@@ -173,13 +173,31 @@ To add custom installer pages (either declarative TOML choice pages or full Bash
 
 ---
 
-## Multilingual UI
+## Multilingual UI & Contributing Translations
 
-Catalogs live in `crates/ui/locales/` (`en-US.ftl` and `fa-IR.ftl`). The UI follows the system locale by default; override it with `PARCH_INSTALLER_LANG`:
+Fluent translation catalogs live in `crates/ui/locales/`:
+
+- `en-US.ftl` — English
+- `fa-IR.ftl` — Persian (فارسی, RTL)
+- `de-DE.ftl` — German (Deutsch)
+- `zh-CN.ftl` — Simplified Chinese (简体中文)
+
+You can switch languages directly from the language menu on the Welcome screen, or override the system locale with `PARCH_INSTALLER_LANG`:
 
 ```bash
 PARCH_INSTALLER_LANG=fa-IR cargo run -p parch-installer
+PARCH_INSTALLER_LANG=de-DE cargo run -p parch-installer
+PARCH_INSTALLER_LANG=zh-CN cargo run -p parch-installer
 ```
+
+### Want to Add Your Language?
+
+Community translations are very welcome! If you speak another language, please feel free to open a **Pull Request**:
+
+1. Copy `crates/ui/locales/en-US.ftl` to `crates/ui/locales/<lang-REGION>.ftl` (for example, `fr-FR.ftl` or `es-ES.ftl`).
+2. Translate all message values while keeping message IDs and `{ $variable }` placeholders intact.
+3. Register the new locale in `crates/ui/src/localization.rs` (`SUPPORTED_LANGUAGES`, `Localizer::new`, and the key-parity test).
+4. Run `cargo test -p parch-installer-ui` to verify every key parses cleanly and matches `en-US.ftl`.
 
 ---
 

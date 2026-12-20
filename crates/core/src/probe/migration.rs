@@ -102,7 +102,7 @@ pub fn scan_migration_candidates(disks: &[DiskInfo]) -> Vec<MigrationCandidate> 
     }
 
     let mut candidates = Vec::new();
-    let temp_root = Path::new("/run/parch-installer-scan");
+    let temp_root = Path::new("/tmp/parch-installer-scan");
     let _ = fs::create_dir_all(temp_root);
 
     for disk in disks {
@@ -360,7 +360,7 @@ pub fn probe_refresh_home(root_partition: &str) -> RefreshHomeProbe {
     // For Btrfs we want the top-level subvolume (`subvolid=5`) so `@home` is always visible.
     let need_temp_mount = existing_mnt.is_empty() || fs_type == "btrfs";
     let tmp_mnt = PathBuf::from(format!(
-        "/run/parch-probe-refresh-home-{}",
+        "/tmp/parch-probe-refresh-home-{}",
         std::process::id()
     ));
     let (mount_root, mounted_here) = if !need_temp_mount {

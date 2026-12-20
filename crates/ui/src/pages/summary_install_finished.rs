@@ -8,7 +8,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::{announce_text, is_persian, set_a11y_label, tr, tr_args, InstallerState};
+use crate::{announce_text, is_english, set_a11y_label, tr, tr_args, InstallerState};
 use parch_installer_core::config::{get_str, DistroBranding};
 use parch_installer_core::model::{NvidiaSupport, PartitionMode};
 use parch_installer_core::plugins::{ChoicePluginSpec, LoadedScriptPlugin};
@@ -687,7 +687,7 @@ impl InstallPage {
 
     pub fn set_phase(&self, step_index: usize, title: &str, progress: f64) {
         let imp = self.imp();
-        let display_title = if is_persian() {
+        let display_title = if !is_english() {
             if title == "Installation finished" {
                 tr("install-phase-done")
             } else if step_index <= 5 {
@@ -802,7 +802,7 @@ impl FinishedPage {
 
     pub fn apply_translations(&self, branding: &DistroBranding) {
         let imp = self.imp();
-        let (title, subtitle) = if is_persian() {
+        let (title, subtitle) = if !is_english() {
             (
                 tr_args(
                     "finished-title-distro",

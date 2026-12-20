@@ -94,7 +94,7 @@ fn probe_min_shrink_and_hibernation(part: &mut PartitionInfo) {
         let (target_mnt, temp_mounted) = if !existing_mnt.is_empty() {
             (existing_mnt, false)
         } else {
-            let tmp = PathBuf::from(format!("/run/parch-probe-btrfs-{}", std::process::id()));
+            let tmp = PathBuf::from(format!("/tmp/parch-probe-btrfs-{}", std::process::id()));
             let tmp_s = tmp.to_string_lossy().to_string();
             let _ = Command::new("umount").arg(&tmp_s).output();
             if fs::create_dir_all(&tmp).is_ok()

@@ -4,7 +4,8 @@ pub mod window;
 mod localization;
 
 pub use localization::{
-    is_persian, set_language, set_language_from_environment, toggle_language, tr, tr_args,
+    current_language, is_english, is_persian, is_rtl, set_language, set_language_from_environment,
+    toggle_language, tr, tr_args, LanguageOption, SUPPORTED_LANGUAGES,
 };
 pub use parch_installer_utils::{format_gib, format_mib};
 

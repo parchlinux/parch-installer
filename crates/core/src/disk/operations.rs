@@ -286,7 +286,7 @@ pub(super) fn resize_filesystem(
             }
         }
         "btrfs" => {
-            let mnt = Path::new("/run/parch-btrfs-resize");
+            let mnt = Path::new("/tmp/parch-btrfs-resize");
             ensure_clean_temp_mount(ctx, mnt)?;
             let mnt_s = mnt.to_string_lossy().to_string();
             ctx.run(

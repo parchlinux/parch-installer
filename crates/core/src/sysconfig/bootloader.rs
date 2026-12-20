@@ -691,7 +691,7 @@ fn detect_other_btrfs_linux_os(
     .then_some(request.storage.target_disk.as_str());
 
     let mnt_dir = std::path::PathBuf::from(format!(
-        "/run/parch-probe-other-btrfs-{}",
+        "/tmp/parch-probe-other-btrfs-{}",
         std::process::id()
     ));
 
@@ -1104,7 +1104,7 @@ if command -v os-prober >/dev/null 2>&1; then
     probed_devs=$(os-prober 2>/dev/null | cut -d: -f1 | cut -d@ -f1 || true)
 fi
 
-mnt_dir="/run/parch-btrfs-prober.$$"
+mnt_dir="/tmp/parch-btrfs-prober.$$"
 mkdir -p "$mnt_dir" 2>/dev/null || mnt_dir="/tmp/parch-btrfs-prober.$$"
 mkdir -p "$mnt_dir" 2>/dev/null || exit 0
 cleanup() {
@@ -1403,7 +1403,7 @@ fn sync_secondary_boot_partitions(prepared: &PreparedTarget, ctx: &MountContext)
             ));
             continue;
         }
-        let tmp_mnt = Path::new("/run/parch-boot-clone");
+        let tmp_mnt = Path::new("/tmp/parch-boot-clone");
         let tmp_s = tmp_mnt.to_string_lossy().to_string();
         let _ = ctx.run("umount", &[&tmp_s], None, false);
         if let Err(e) = fs::create_dir_all(tmp_mnt) {
@@ -1463,7 +1463,7 @@ fn sync_secondary_efi_partitions(
             ));
             continue;
         }
-        let tmp_mnt = Path::new("/run/parch-esp-clone");
+        let tmp_mnt = Path::new("/tmp/parch-esp-clone");
         let tmp_s = tmp_mnt.to_string_lossy().to_string();
         let _ = ctx.run("umount", &[&tmp_s], None, false);
         if let Err(e) = fs::create_dir_all(tmp_mnt) {

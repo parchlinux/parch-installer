@@ -93,7 +93,7 @@ pub(super) fn format_and_mount_root(
     if has_separate_home {
         subvols.retain(|(mp, _)| mp != "/home");
     }
-    let top_mount = Path::new("/run/parch-btrfs-top");
+    let top_mount = Path::new("/tmp/parch-btrfs-top");
     ensure_clean_temp_mount(ctx, top_mount)?;
     let top_str = top_mount.to_string_lossy().to_string();
     ctx.run(

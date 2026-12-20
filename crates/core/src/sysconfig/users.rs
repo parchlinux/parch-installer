@@ -607,7 +607,7 @@ pub fn migrate_user_data(request: &InstallRequest, ctx: &MountContext) -> Result
     let mount_dir = if let Some(existing) = existing_mnt.as_deref().filter(|_| cand_fs != "btrfs") {
         std::path::PathBuf::from(existing)
     } else {
-        let mdir = Path::new("/run/parch-migrate-src");
+        let mdir = Path::new("/tmp/parch-migrate-src");
         let mnt_s = mdir.to_string_lossy().to_string();
         let _ = ctx.run("umount", &[&mnt_s], None, false);
         fs::create_dir_all(mdir)?;

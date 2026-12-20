@@ -9,6 +9,8 @@ use crate::{format_gib, set_a11y_label};
 use parch_installer_core::config::{get_str, DistroBranding};
 use parch_installer_core::model::{CheckStatus, NvidiaSupport, SystemProbe};
 
+type LangCallback = std::rc::Rc<dyn Fn(&'static str)>;
+
 mod imp {
     use super::*;
     use std::cell::RefCell;
@@ -23,7 +25,7 @@ mod imp {
         #[template_child]
         pub subtitle_label: TemplateChild<gtk4::Label>,
         #[template_child]
-        pub lang_btn: TemplateChild<gtk4::Button>,
+        pub lang_menu_btn: TemplateChild<gtk4::MenuButton>,
         #[template_child]
         pub lang_btn_content: TemplateChild<adw::ButtonContent>,
         #[template_child]
@@ -38,6 +40,7 @@ mod imp {
         pub gpu_row: TemplateChild<adw::ActionRow>,
 
         pub dynamic_rows: RefCell<Vec<adw::ActionRow>>,
+        pub lang_callback: RefCell<Option<super::LangCallback>>,
     }
 
     #[glib::object_subclass]
@@ -84,7 +87,7 @@ impl WelcomePage {
 
     pub fn apply_translations(&self, branding: &DistroBranding) {
         let imp = self.imp();
-        let (title, subtitle) = if crate::is_persian() {
+        let (title, subtitle) = if !crate::is_english() {
             (
                 crate::tr_args(
                     "welcome-title-distro",
@@ -105,10 +108,16 @@ impl WelcomePage {
         set_a11y_label(&*imp.title_label, &title, Some(&subtitle));
         imp.subtitle_label.set_text(&subtitle);
 
-        imp.lang_btn_content
-            .set_label(&crate::tr("lang-switch-label"));
-        imp.lang_btn
+        let active_code = crate::current_language();
+        let active_label = crate::SUPPORTED_LANGUAGES
+            .iter()
+            .find(|l| l.code == active_code)
+            .map(|l| l.native_name)
+            .unwrap_or("English");
+        imp.lang_btn_content.set_label(active_label);
+        imp.lang_menu_btn
             .set_tooltip_text(Some(&crate::tr("lang-switch-tip")));
+        self.rebuild_language_menu();
         imp.support_btn.set_label(&crate::tr("support-forum"));
         imp.recheck_btn.set_label(&crate::tr("recheck-system"));
         imp.recheck_btn
@@ -119,6 +128,49 @@ impl WelcomePage {
         imp.gpu_row.set_title(&crate::tr("gpu-plan-title"));
     }
 
+    fn rebuild_language_menu(&self) {
+        let imp = self.imp();
+        let active_code = crate::current_language();
+        let popover = gtk4::Popover::new();
+        let list = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(2)
+            .margin_top(6)
+            .margin_bottom(6)
+            .margin_start(6)
+            .margin_end(6)
+            .build();
+        for lang in crate::SUPPORTED_LANGUAGES {
+            let row = gtk4::Box::builder()
+                .orientation(gtk4::Orientation::Horizontal)
+                .spacing(8)
+                .build();
+            let lbl = gtk4::Label::builder()
+                .label(lang.native_name)
+                .halign(gtk4::Align::Start)
+                .hexpand(true)
+                .build();
+            row.append(&lbl);
+            if lang.code == active_code {
+                row.append(&gtk4::Image::from_icon_name("object-select-symbolic"));
+            }
+            let btn = gtk4::Button::builder().child(&row).build();
+            btn.add_css_class("flat");
+            let code = lang.code;
+            let pop_c = popover.clone();
+            let cb_ref = imp.lang_callback.clone();
+            btn.connect_clicked(move |_| {
+                pop_c.popdown();
+                if let Some(cb) = cb_ref.borrow().as_ref() {
+                    cb(code);
+                }
+            });
+            list.append(&btn);
+        }
+        popover.set_child(Some(&list));
+        imp.lang_menu_btn.set_popover(Some(&popover));
+    }
+
     pub fn focus_target(&self) -> gtk4::Widget {
         self.imp().title_label.clone().upcast()
     }
@@ -127,8 +179,9 @@ impl WelcomePage {
         self.imp().recheck_btn.connect_clicked(move |_| cb());
     }
 
-    pub fn connect_language_toggle<F: Fn() + 'static>(&self, cb: F) {
-        self.imp().lang_btn.connect_clicked(move |_| cb());
+    pub fn connect_language_selected<F: Fn(&'static str) + 'static>(&self, cb: F) {
+        *self.imp().lang_callback.borrow_mut() = Some(std::rc::Rc::new(cb));
+        self.rebuild_language_menu();
     }
 
     fn load_logo(&self, branding: &DistroBranding) {
@@ -229,7 +282,7 @@ impl WelcomePage {
             let tag_text = crate::tr(tag_key);
             let title_key = format!("check-title-{}", chk.key);
             let title_tr = crate::tr(&title_key);
-            let display_title = if crate::is_persian() && title_tr != title_key {
+            let display_title = if !crate::is_english() && title_tr != title_key {
                 title_tr
             } else {
                 chk.title.clone()
