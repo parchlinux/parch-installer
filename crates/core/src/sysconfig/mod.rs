@@ -356,6 +356,165 @@ pub fn run_online_updates(
     Ok(())
 }
 
+fn find_case_insensitive_child(parent: &Path, name: &str) -> Option<std::path::PathBuf> {
+    let entries = fs::read_dir(parent).ok()?;
+    for entry in entries.flatten() {
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .eq_ignore_ascii_case(name)
+        {
+            return Some(entry.path());
+        }
+    }
+    None
+}
+
+fn find_windows_system_hive(root: &Path) -> Option<std::path::PathBuf> {
+    let mut cur = root.to_path_buf();
+    for seg in ["Windows", "System32", "config", "SYSTEM"] {
+        cur = find_case_insensitive_child(&cur, seg)?;
+    }
+    cur.is_file().then_some(cur)
+}
+
+fn detect_windows_control_set(hive: &Path, ctx: &MountContext) -> String {
+    let hive_s = hive.to_string_lossy().to_string();
+    let script = "cd Select\npt Current\nq\n";
+    if let Ok(out) = ctx.run("reged", &["-e", &hive_s], Some(script), false) {
+        for line in out.stdout.lines() {
+            if let Some(hex_part) = line.split("0x").nth(1) {
+                let digits: String = hex_part
+                    .chars()
+                    .take_while(|c| c.is_ascii_hexdigit())
+                    .collect();
+                if let Ok(num) = u32::from_str_radix(&digits, 16) {
+                    if (1..=9).contains(&num) {
+                        return format!("ControlSet{num:03}");
+                    }
+                }
+            }
+        }
+    }
+    "ControlSet001".to_string()
+}
+
+pub(super) fn configure_windows_utc_registry(probe: &SystemProbe, ctx: &MountContext) {
+    let ntfs_parts: Vec<String> = probe
+        .disks
+        .iter()
+        .filter(|d| !d.is_live_media)
+        .flat_map(|d| d.partitions.iter())
+        .filter(|p| {
+            let fs_l = p.fs_type.to_lowercase();
+            fs_l == "ntfs" || fs_l == "ntfs3"
+        })
+        .map(|p| p.path.clone())
+        .collect();
+
+    if ntfs_parts.is_empty() {
+        ctx.log("Warning: Windows UTC registry option enabled, but no NTFS partition was found.");
+        return;
+    }
+
+    let mnt = Path::new("/tmp/parch-win-rtc");
+    let mnt_s = mnt.to_string_lossy().to_string();
+
+    if ctx.dry_run {
+        let first = &ntfs_parts[0];
+        ctx.log(&format!(
+            "[dry-run] Would mount Windows NTFS partition {first} at {mnt_s} and set RealTimeIsUniversal=1 (DWORD) via reged"
+        ));
+        let _ = ctx.run("mount", &["-t", "ntfs3", first, &mnt_s], None, false);
+        let _ = ctx.run(
+            "reged",
+            &["-e", "/tmp/parch-win-rtc/Windows/System32/config/SYSTEM"],
+            Some("cd ControlSet001\\Control\\TimeZoneInformation\nnv 4 RealTimeIsUniversal\ned RealTimeIsUniversal\n1\nq\ny\n"),
+            false,
+        );
+        let _ = ctx.run("umount", &[&mnt_s], None, false);
+        return;
+    }
+
+    if !which_exists("reged") {
+        ctx.log(
+            "Warning: 'reged' (from chntpw) is not installed; skipping Windows UTC registry update.",
+        );
+        return;
+    }
+
+    let mount_type = if which_exists("ntfs-3g") {
+        "ntfs-3g"
+    } else {
+        "ntfs3"
+    };
+
+    if let Err(e) = fs::create_dir_all(mnt) {
+        ctx.log(&format!(
+            "Warning: Failed to create {mnt_s} for Windows UTC registry update: {e}"
+        ));
+        return;
+    }
+
+    let mut updated = false;
+    for part in &ntfs_parts {
+        let _ = ctx.run("umount", &[&mnt_s], None, false);
+        let mounted = if mount_type == "ntfs-3g" {
+            ctx.run("ntfs-3g", &["-o", "rw", part, &mnt_s], None, false)
+        } else {
+            ctx.run(
+                "mount",
+                &["-t", "ntfs3", "-o", "rw", part, &mnt_s],
+                None,
+                false,
+            )
+        };
+        if mounted.map(|o| o.code != 0).unwrap_or(true) {
+            ctx.log(&format!(
+                "Warning: Could not mount {part} read-write (it may be hibernated or BitLocker-encrypted); skipping."
+            ));
+            continue;
+        }
+
+        if let Some(hive) = find_windows_system_hive(mnt) {
+            let cs = detect_windows_control_set(&hive, ctx);
+            let hive_s = hive.to_string_lossy().to_string();
+            let reg_script = format!(
+                "cd {cs}\\Control\\TimeZoneInformation\nnv 4 RealTimeIsUniversal\ned RealTimeIsUniversal\n1\nq\ny\n"
+            );
+            ctx.log(&format!(
+                "Setting Windows UTC hardware clock ({cs}\\Control\\TimeZoneInformation\\RealTimeIsUniversal = 1) on {part}..."
+            ));
+            match ctx.run("reged", &["-e", &hive_s], Some(&reg_script), false) {
+                Ok(out) if out.code == 0 => {
+                    updated = true;
+                    ctx.log("Successfully updated Windows SYSTEM registry hive for UTC clock.");
+                }
+                Ok(out) => {
+                    ctx.log(&format!(
+                        "Warning: reged exited with status {} while updating {hive_s}.",
+                        out.code
+                    ));
+                }
+                Err(e) => {
+                    ctx.log(&format!("Warning: Failed to run reged on {hive_s}: {e}"));
+                }
+            }
+        }
+
+        let _ = ctx.run("umount", &[&mnt_s], None, false);
+        if updated {
+            break;
+        }
+    }
+
+    if !updated {
+        ctx.log(
+            "Warning: Could not locate or update Windows SYSTEM registry hive; Linux UTC was still configured.",
+        );
+    }
+}
+
 pub fn configure_parch_tuning(
     request: &InstallRequest,
     probe: &SystemProbe,
@@ -364,15 +523,23 @@ pub fn configure_parch_tuning(
 ) -> Result<()> {
     let parch = &request.parch;
 
-    let use_localtime = match parch.rtc_mode {
-        RtcMode::Localtime => true,
-        RtcMode::Utc => false,
-        RtcMode::Auto => probe.windows_detected,
+    let use_localtime = if parch.windows_utc_registry && probe.windows_detected {
+        false
+    } else {
+        match parch.rtc_mode {
+            RtcMode::Localtime => true,
+            RtcMode::Utc => false,
+            RtcMode::Auto => probe.windows_detected,
+        }
     };
     if use_localtime {
         write_target_file(ctx, "etc/adjtime", "0.0 0 0.0\n0\nLOCAL\n", None)?;
     } else {
         write_target_file(ctx, "etc/adjtime", "0.0 0 0.0\n0\nUTC\n", None)?;
+    }
+
+    if parch.windows_utc_registry && probe.windows_detected {
+        configure_windows_utc_registry(probe, ctx);
     }
 
     if parch.hidpi_autoscale {

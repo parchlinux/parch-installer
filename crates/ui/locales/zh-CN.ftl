@@ -114,6 +114,9 @@ settings-rtc-auto-utc = 未检测到 Windows：将硬件时钟设为 UTC。
 settings-rtc-local = 本地时间（Windows 方式）
 settings-rtc-utc = UTC
 settings-rtc-utc-sub = 标准 Linux 硬件时钟
+settings-win-utc-title = 将 Windows 时钟同步为 UTC（实验性）
+settings-win-utc-sub = 挂载 Windows NTFS 分区并通过 reged 将 RealTimeIsUniversal=1 写入 SYSTEM 注册表（需要 chntpw）。
+settings-win-utc-no-win = 未在此计算机上检测到 Windows 安装。
 settings-general-group = 常规与性能
 settings-hidpi-title = HiDPI 自动缩放
 settings-hidpi-sub = 在高分屏上启用自动缩放环境提示。

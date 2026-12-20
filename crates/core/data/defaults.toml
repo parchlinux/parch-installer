@@ -114,6 +114,7 @@ allow_migration = true
 default_online_mode = true
 default_get_latest_packages = true
 default_rtc_mode = "auto"         # auto | localtime | utc
+default_windows_utc_registry = false
 default_hidpi_autoscale = true
 default_battery_guard = false
 default_battery_limit = 80        # 50..100

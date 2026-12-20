@@ -52,6 +52,8 @@ mod imp {
         #[template_child]
         pub rtc_utc_btn: TemplateChild<gtk4::CheckButton>,
         #[template_child]
+        pub win_utc_row: TemplateChild<adw::SwitchRow>,
+        #[template_child]
         pub general_group: TemplateChild<adw::PreferencesGroup>,
         #[template_child]
         pub hidpi_row: TemplateChild<adw::SwitchRow>,
@@ -113,6 +115,8 @@ impl ParchSettingsPage {
                 "utc" => RtcMode::Utc,
                 _ => RtcMode::Auto,
             };
+            st.request.parch.windows_utc_registry =
+                get_bool(&cfg, "parch", "default_windows_utc_registry", false);
             st.request.parch.hidpi_autoscale =
                 get_bool(&cfg, "parch", "default_hidpi_autoscale", true);
             st.request.parch.battery_guard =
@@ -276,6 +280,22 @@ impl ParchSettingsPage {
                     return;
                 }
                 st_c.borrow_mut().request.parch.rtc_mode = mode;
+            });
+        }
+
+        {
+            let st_c = Rc::clone(&state);
+            let obj_c = obj.clone();
+            imp.win_utc_row.connect_active_notify(move |r| {
+                if obj_c.imp().syncing_ui.get() {
+                    return;
+                }
+                let act = r.is_active();
+                let mut st = st_c.borrow_mut();
+                st.request.parch.windows_utc_registry = act;
+                if act {
+                    st.request.parch.rtc_mode = RtcMode::Utc;
+                }
             });
         }
 
@@ -552,6 +572,14 @@ impl ParchSettingsPage {
             crate::tr("settings-rtc-auto-win")
         } else {
             crate::tr("settings-rtc-auto-utc")
+        });
+        imp.win_utc_row
+            .set_title(&crate::tr("settings-win-utc-title"));
+        imp.win_utc_row.set_sensitive(windows_detected);
+        imp.win_utc_row.set_subtitle(&if windows_detected {
+            crate::tr("settings-win-utc-sub")
+        } else {
+            crate::tr("settings-win-utc-no-win")
         });
 
         let nv_text = match nvidia_support {

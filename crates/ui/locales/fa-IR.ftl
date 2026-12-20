@@ -114,6 +114,9 @@ settings-rtc-auto-utc = ویندوزی یافت نشد: ساعت سخت‌افز
 settings-rtc-local = زمان محلی (سبک ویندوز)
 settings-rtc-utc = زمان جهانی (UTC)
 settings-rtc-utc-sub = ساعت استاندارد سخت‌افزاری لینوکس
+settings-win-utc-title = همگام‌سازی ساعت ویندوز با UTC (آزمایشی)
+settings-win-utc-sub = پارتیشن NTFS ویندوز را مانت کرده و مقدار RealTimeIsUniversal=1 را در رجیستری SYSTEM می‌نویسد (نیازمند chntpw/reged).
+settings-win-utc-no-win = هیچ نصب ویندوزی روی این سیستم شناسایی نشد.
 settings-general-group = عمومی و کارایی
 settings-hidpi-title = مقیاس خودکار HiDPI
 settings-hidpi-sub = فعال‌سازی راهنمای مقیاس‌پذیری خودکار برای نمایشگرهای باکیفیت.

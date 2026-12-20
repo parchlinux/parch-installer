@@ -114,6 +114,9 @@ settings-rtc-auto-utc = No Windows detected: will set hardware clock to UTC.
 settings-rtc-local = Local time (Windows style)
 settings-rtc-utc = UTC
 settings-rtc-utc-sub = Standard Linux hardware clock
+settings-win-utc-title = Sync Windows Clock to UTC (Experimental)
+settings-win-utc-sub = Mounts the Windows NTFS partition and writes RealTimeIsUniversal=1 to the SYSTEM registry hive (requires chntpw/reged).
+settings-win-utc-no-win = No Windows installation detected on this machine.
 settings-general-group = General and Performance
 settings-hidpi-title = HiDPI Autoscale
 settings-hidpi-sub = Enable automatic scaling environment hints on high-DPI displays.

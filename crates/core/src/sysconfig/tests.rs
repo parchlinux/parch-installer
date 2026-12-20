@@ -628,3 +628,53 @@ fn test_autologin_sddm_plasmalogin_lightdm_and_gdm() {
 
     let _ = fs::remove_dir_all(&base_tmp);
 }
+
+#[test]
+fn test_windows_utc_registry_forces_utc_and_logs_reged_dry_run() {
+    let cfg = crate::config::load_config(None).expect("load default config");
+    let mut req = InstallRequest::default();
+    req.parch.rtc_mode = RtcMode::Auto;
+    req.parch.windows_utc_registry = true;
+
+    let probe = SystemProbe {
+        windows_detected: true,
+        disks: vec![crate::model::DiskInfo {
+            path: "/dev/nvme0n1".into(),
+            name: "nvme0n1".into(),
+            partitions: vec![crate::model::PartitionInfo {
+                path: "/dev/nvme0n1p3".into(),
+                fs_type: "ntfs".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+
+    let logs = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let logs_c = std::sync::Arc::clone(&logs);
+    let ctx = MountContext::new(
+        std::path::PathBuf::from("/tmp/parch-test-win-utc"),
+        true,
+        move |line| {
+            if let Ok(mut g) = logs_c.lock() {
+                g.push(line.to_string());
+            }
+        },
+    );
+
+    configure_parch_tuning(&req, &probe, &cfg, &ctx).expect("configure_parch_tuning dry-run");
+    let joined = logs.lock().map(|g| g.join("\n")).unwrap_or_default();
+    assert!(
+        joined.contains("RealTimeIsUniversal=1"),
+        "expected RealTimeIsUniversal log:\n{joined}"
+    );
+    assert!(
+        joined.contains("reged -e /tmp/parch-win-rtc/Windows/System32/config/SYSTEM"),
+        "expected reged command in log:\n{joined}"
+    );
+    assert!(
+        joined.contains("/dev/nvme0n1p3 /tmp/parch-win-rtc"),
+        "expected mount of NTFS partition in log:\n{joined}"
+    );
+}

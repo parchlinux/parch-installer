@@ -773,6 +773,8 @@ pub struct ParchSettings {
     pub migration_items: Vec<MigrationItem>,
     #[serde(default)]
     pub rtc_mode: RtcMode,
+    #[serde(default)]
+    pub windows_utc_registry: bool,
     #[serde(default = "default_true")]
     pub hidpi_autoscale: bool,
     #[serde(default)]
@@ -798,6 +800,7 @@ impl Default for ParchSettings {
             migration_candidate: None,
             migration_items: Vec::new(),
             rtc_mode: RtcMode::Auto,
+            windows_utc_registry: false,
             hidpi_autoscale: true,
             battery_guard: false,
             battery_limit: 80,

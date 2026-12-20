@@ -114,6 +114,9 @@ settings-rtc-auto-utc = Kein Windows erkannt: Hardware-Uhr wird auf UTC gesetzt.
 settings-rtc-local = Ortszeit (Windows-Stil)
 settings-rtc-utc = UTC
 settings-rtc-utc-sub = Standardmäßige Linux-Hardware-Uhr
+settings-win-utc-title = Windows-Uhr auf UTC umstellen (Experimentell)
+settings-win-utc-sub = Hängt die Windows-NTFS-Partition ein und schreibt RealTimeIsUniversal=1 in die SYSTEM-Registry (erfordert chntpw/reged).
+settings-win-utc-no-win = Auf diesem Gerät wurde keine Windows-Installation erkannt.
 settings-general-group = Allgemein und Leistung
 settings-hidpi-title = HiDPI-Autoskalierung
 settings-hidpi-sub = Automatische Skalierungshinweise für hochauflösende Bildschirme aktivieren.
