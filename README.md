@@ -1,38 +1,203 @@
 # parch-installer
 
-Native **Rust + GTK4 + libadwaita + Blueprint** system installer for **Parch Linux**.
+Native **Rust + GTK4 + libadwaita + Blueprint** system installer for **Parch Linux** (`com.parchlinux.installer`).
 
-## Workspace
+The installer uses a privilege-separated architecture: an unprivileged GTK4 UI (`parch-installer`) communicates with a root-privileged backend (`parch-worker`) over **JSON Lines on stdin/stdout**, launched via Polkit (`com.parchlinux.installer.worker`).
 
-- `crates/app`: unprivileged graphical installer executable.
-- `crates/ui`: GTK pages, Blueprint templates, resources, and Fluent localization catalogs.
-- `crates/worker`: privileged worker executable used for partitioning, rootfs extraction, and system configuration.
-- `crates/core`: shared configuration, probing, disk, plugin, and installation logic.
-- `crates/utils`: small shared formatting helpers.
+---
 
-The GUI and privileged worker communicate over JSON Lines on standard input and output. The worker is launched through Polkit when elevated privileges are needed.
+## Key Features
 
-## Features
+- **Online & Offline installation:** Copies the live rootfs image (`airootfs` / SquashFS / EROFS). When Online Mode is enabled and internet is available, initializes the target pacman keyring, refreshes package databases, and upgrades outdated packages.
+- **Partitioning modes:**
+  - **Erase disk:** Full wipe with optional separate `/home`, swap (`none`, `file`, `file-hibernate`, `partition`, `partition-hibernate`), LUKS2 encryption, **LVM2**, and **mdadm Software RAID** (0/1/5/6/10).
+  - **Install alongside:** Shrinks an existing partition (Windows/Linux) for dual-boot.
+  - **Refresh system:** Reinstalls the OS while keeping `/home` (on Btrfs, removes and recreates OS subvolumes; optionally migrates `/home` to a new partition).
+  - **Manual:** Full partition editor plus dialogs to create **mdadm RAID arrays**, **LVM Volume Groups**, and **LVM Logical Volumes**.
+- **Automatic Btrfs subvolumes:** When Btrfs is used, automatically creates and mounts configured subvolumes (`/@`, `/@home`, `/@cache`, `/@log`, and `/@swap` for swapfiles; parent directories for nested subvolumes are created automatically).
+- **Bootloaders:** Supports **rEFInd** (default on UEFI when enabled) and **GRUB** (UEFI & Legacy BIOS, automatically locked to GRUB on Legacy BIOS). When rEFInd is combined with LUKS2, LVM, or `mdadm` 1.2 on UEFI, a plain 1 GiB `/boot` partition is reserved automatically. Secondary ESP and `/boot` partitions are synced for RAID1.
+- **NVIDIA handling (`source = "auto"`):**
+  - Turing+ (`device_id >= 0x1e00`): installs `nvidia-open` stack **only** when Online Mode is active; otherwise stays on in-kernel `nouveau`.
+  - Pre-Turing legacy cards: stays on in-kernel `nouveau`.
+- **System tuning & UX:** Plymouth theme configuration, ZRAM, HiDPI autoscale, battery charge limit, RTC mode (`auto`/`localtime`/`utc`), multi-DM autologin (SDDM, Plasma Login, LightDM, GDM), user data migration, and password strength indicator using libadwaita semantic colors.
+- **Multilingual UI & RTL:** Fluent catalogs for English (`en-US`) and Persian (`fa-IR`) with automatic RTL layout.
+- **Extensible workflow & plugins:** Insert declarative `choice:<id>` or script-backed `plugin:<id>` steps into `/etc/parch-installer/`. See [PLUGINS.md](PLUGINS.md) for the full guide.
 
-- **Online mode:** when enabled and internet is available, refreshes package databases and upgrades outdated packages while keeping current packages from the live root image. NVIDIA Turing and newer cards can use `nvidia-open`; older cards use the in-kernel `nouveau` driver.
-- **Partitioning:** supports erase disk, install alongside another OS, refresh an existing system, and manual partition editing.
-- **Bootloaders:** GRUB is the default for UEFI and BIOS; rEFInd can be enabled in `/etc/parch-installer/config.toml`.
-- **Configuration and plugins:** layers `defaults.toml`, `config.toml`, and `conf.d/*.toml`, with configurable workflow steps and plugins under `/etc/parch-installer/`.
+---
+
+## Workspace & Modular Structure
+
+The project is organized as a Cargo workspace with strict safety lints (`unsafe_code = "forbid"`, `unwrap_used = "deny"`):
+
+```text
+parch-installer/
+├── crates/
+│   ├── app/                          # Unprivileged GUI binary (`parch-installer`)
+│   │   ├── src/bin/parch-installer.rs
+│   │   └── tests/core_tests.rs       # End-to-end dry-run & IPC tests
+│   ├── worker/                       # Privileged backend binary (`parch-worker`)
+│   │   └── src/bin/parch-worker.rs
+│   ├── core/                         # Shared engine, storage, probing, config, plugins
+│   │   ├── data/defaults.toml        # Packaged baseline configuration
+│   │   └── src/
+│   │       ├── config.rs             # Layered TOML loader & validator
+│   │       ├── engine.rs             # 6-phase `execute_install` orchestrator
+│   │       ├── model.rs              # Shared IPC, storage, probe, and plan types
+│   │       ├── plugins.rs            # Choice & script plugin discovery/validation
+│   │       ├── rootfs.rs             # Rootfs extraction & kernel copy
+│   │       ├── disk/
+│   │       │   ├── mod.rs            # `MountContext`, `PreparedTarget`, teardown
+│   │       │   ├── prepare.rs        # `prepare_storage` mode handlers
+│   │       │   ├── operations.rs     # Partitioning, resize, `mkfs`, GPT sync
+│   │       │   ├── btrfs.rs          # Subvolume creation/deletion & swapfile
+│   │       │   ├── lvm_raid.rs       # LVM2 & mdadm creation, validation, mdadm.conf
+│   │       │   ├── fstab.rs          # `configured_btrfs_subvolumes` & fstab writer
+│   │       │   └── tests.rs          # Disk unit tests
+│   │       ├── probe/
+│   │       │   ├── mod.rs            # `probe_system`, welcome checks, tz/kb discovery
+│   │       │   ├── disks.rs          # Disk, SMART, live-media, shrink/hibernation probes
+│   │       │   ├── gpu.rs            # PCI/DRM GPU probe & NVIDIA classification
+│   │       │   ├── lvm_raid.rs       # Existing mdadm RAID & LVM PV/VG/LV probes
+│   │       │   ├── migration.rs      # User migration & refresh `/home` probes
+│   │       │   └── tests.rs          # Probe unit tests
+│   │       └── sysconfig/
+│   │           ├── mod.rs            # Chroot runner, locale/kb, network, updates, plugins, cleanup
+│   │           ├── users.rs          # User accounts, multi-DM autologin, migration
+│   │           ├── nvidia.rs         # Kernel & NVIDIA package resolution/config
+│   │           ├── bootloader.rs     # Plymouth, mkinitcpio, OS prober, GRUB, rEFInd, ESP/boot sync
+│   │           └── tests.rs          # Sysconfig unit tests
+│   ├── ui/                           # GTK4/libadwaita UI, Blueprint templates, Fluent i18n
+│   │   ├── locales/                  # `en-US.ftl`, `fa-IR.ftl`
+│   │   ├── resources/                # `blp/`, `style.css`, `assets/`, `resources.gresource.xml`
+│   │   └── src/
+│   │       ├── lib.rs                # `APP_ID`, `InstallerState`, resource registration
+│   │       ├── localization.rs       # Fluent catalog loader & RTL switching
+│   │       ├── window.rs             # Wizard navigation, worker spawning, IPC loop
+│   │       └── pages/
+│   │           ├── welcome.rs
+│   │           ├── locale_kb.rs
+│   │           ├── parch_settings.rs
+│   │           ├── plugins_page.rs
+│   │           ├── users.rs
+│   │           ├── summary_install_finished.rs
+│   │           └── partition/
+│   │               ├── mod.rs              # Partition page state, drawing, validation
+│   │               ├── manual_dialogs.rs   # New table, create/edit/resize/delete dialogs
+│   │               ├── refresh_alongside.rs# Refresh `/home` & alongside slider logic
+│   │               └── lvm_raid_dialogs.rs # Create RAID, Create VG, Create LV dialogs
+│   └── utils/                        # Formatting helpers (`format_gib`, `format_mib`)
+├── data/                             # Desktop entry, Polkit policy, SVG icon
+├── PKGBUILD                          # Arch Linux package build script
+└── PLUGINS.md                        # Plugin authoring guide
+```
+
+---
+
+## Runtime Architecture & IPC
+
+1. **Startup (`parch-installer`):**
+   - Loads layered configuration (`defaults.toml` → `config.toml` → `conf.d/*.toml`).
+   - Resolves distro branding and runs an initial `probe_system`.
+   - Builds the GTK4/libadwaita wizard according to `[workflow].steps`.
+   - Supports `--config-dir DIR` (or `PARCH_INSTALLER_CONFIG_DIR`), `--dry-run`, and `--check-config`.
+
+2. **Privileged worker (`parch-worker`):**
+   - Invoked via Polkit when elevated privileges are required.
+   - Prevents concurrent installs with a non-blocking exclusive lock at `/run/parch-installer.lock`.
+   - Writes session logs to `/tmp/parch-installer.log`.
+   - Supports standalone CLI modes:
+     - `--probe` — prints full system probe JSON
+     - `--scan-migration` — scans disks for user migration candidates
+     - `--probe-refresh-home PART` — probes a root partition for Refresh `/home` data
+     - `--check-config` — validates merged config and workflow plugins
+     - `--plan FILE [--dry-run]` — executes an installation from a JSON `InstallRequest`
+   - Without a one-shot flag, runs in **stdio JSON-Lines IPC mode**:
+     - Commands: `Probe`, `ScanMigration`, `Install { request, probe, dry_run }`, `Quit`
+     - Events: `Phase`, `Log`, `Probe`, `Migration`, `Finished`, `Failed`, `Error`, `Bye`
+
+---
+
+## Installation Pipeline (`execute_install`)
+
+All installations (live and dry-run) execute six sequential phases in [`crates/core/src/engine.rs`](crates/core/src/engine.rs):
+
+| Phase | Progress | Operations |
+| :---: | :---: | :--- |
+| **0** | `10%` | `prepare_storage`: live-media guards, partitioning (Erase/Alongside/Refresh/Manual), optional RAID/LUKS2/LVM2 setup, formatting, Btrfs subvolume creation & mounting, swap setup. |
+| **1** | `28%` | `extract_rootfs`, `copy_kernel_images`, `write_fstab`, `mount_api_filesystems` (`/proc`, `/sys`, `/dev`, `/dev/pts`, `/run`, `efivars`). |
+| **2** | `48%` | `run_online_updates` (keyring init + sync/upgrade if online) and `apply_plugins_to_target` (choice plugins, then script plugins). |
+| **3** | `68%` | `configure_locale_and_keyboard`, `configure_users_and_hostname` (removes live user, configures DM autologin), `configure_network_carryover`, `migrate_user_data`, `configure_parch_tuning`, `configure_nvidia`. |
+| **4** | `86%` | `write_mdadm_conf` (when RAID is active; scans only target arrays) and `configure_mkinitcpio_and_bootloader` (Plymouth, initramfs hook ordering, GRUB/rEFInd install, secondary ESP/`/boot` sync). |
+| **5** | `96%` → `100%` | `run_post_install_cleanup` (removes live-only packages/files) and `ctx.cleanup()` (unmounts, deactivates LVM/LUKS/mdadm in reverse order). |
+
+---
+
+## Configuration Layering
+
+Configuration is merged in order from lowest to highest priority:
+
+1. Packaged baseline: `crates/core/data/defaults.toml` (installed to `/usr/share/parch-installer/defaults.toml`)
+2. Override file: `/etc/parch-installer/config.toml`
+3. Drop-in snippets (sorted): `/etc/parch-installer/conf.d/*.toml`
+
+Override the config directory with `--config-dir DIR` or `PARCH_INSTALLER_CONFIG_DIR`.
+
+Main TOML sections: `[distro]`, `[branding]`, `[workflow]`, `[requirements]`, `[locale]`, `[parch]`, `[partition]`, `[source]`, `[bootloader]`, `[nvidia]`, `[packages]`, `[cleanup]`, and `[plugins.<id>]`.
+
+### Btrfs Subvolumes
+
+Default layout in `defaults.toml`:
+
+```toml
+[partition]
+default_filesystem = "btrfs"
+btrfs_subvolumes = [
+  ["/", "/@"],
+  ["/home", "/@home"],
+  ["/var/cache", "/@cache"],
+  ["/var/log", "/@log"],
+]
+btrfs_swap_subvolume = ["/@swap", "/swap"]
+```
+
+- `/@home` is omitted on the root partition when a separate `/home` partition is selected.
+- `/@swap` is added automatically when swap mode is `file` or `file-hibernate` (mounted with `nodatacow,noatime`).
+- Other Btrfs subvolumes are mounted with `noatime,compress=zstd:3,space_cache=v2`.
+- In **Refresh** mode on Btrfs, OS subvolumes from the configured list are deleted (recursively) and recreated, while `/@home` is preserved unless migrated.
+
+---
+
+## Plugins
+
+To add custom installer pages (either declarative TOML choice pages or full Bash-backed script pages), see **[PLUGINS.md](PLUGINS.md)**.
+
+---
 
 ## Multilingual UI
 
-The UI uses Fluent message catalogs in `crates/ui/locales`. English (`en-US`) and Persian (`fa-IR`) are included. The installer follows the system locale; set `PARCH_INSTALLER_LANG` to override it, for example:
+Catalogs live in `crates/ui/locales/` (`en-US.ftl` and `fa-IR.ftl`). The UI follows the system locale by default; override it with `PARCH_INSTALLER_LANG`:
 
 ```bash
 PARCH_INSTALLER_LANG=fa-IR cargo run -p parch-installer
 ```
 
-## Development
+---
+
+## Development, Testing & Packaging
+
+Build dependencies: `rust`, `cargo`, `gtk4`, `libadwaita`, `blueprint-compiler`, `pkgconf`, `mold`, and `glib-compile-resources`.
 
 ```bash
+# Run CLI checks and dry-run UI
 cargo run -p parch-installer-worker --bin parch-worker -- --probe
 cargo run -p parch-installer-worker --bin parch-worker -- --check-config
 cargo run -p parch-installer -- --dry-run
-```
 
-The UI build requires GTK4, libadwaita, Blueprint Compiler, and `glib-compile-resources`.
+# CI checks
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+
+# Build Arch Linux package
+makepkg -f
+```
