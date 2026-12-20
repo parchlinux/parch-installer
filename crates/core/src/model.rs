@@ -13,6 +13,138 @@ pub enum NvidiaSupport {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
+pub enum RaidLevel {
+    #[default]
+    None,
+    Raid0,
+    Raid1,
+    Raid5,
+    Raid6,
+    Raid10,
+}
+
+impl RaidLevel {
+    pub const SELECTABLE: [Self; 5] = [
+        Self::Raid0,
+        Self::Raid1,
+        Self::Raid5,
+        Self::Raid6,
+        Self::Raid10,
+    ];
+
+    pub fn as_mdadm_level(&self) -> &'static str {
+        match self {
+            Self::None => "",
+            Self::Raid0 => "0",
+            Self::Raid1 => "1",
+            Self::Raid5 => "5",
+            Self::Raid6 => "6",
+            Self::Raid10 => "10",
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::None => "None",
+            Self::Raid0 => "RAID 0 (Striping)",
+            Self::Raid1 => "RAID 1 (Mirroring)",
+            Self::Raid5 => "RAID 5 (Single Parity)",
+            Self::Raid6 => "RAID 6 (Dual Parity)",
+            Self::Raid10 => "RAID 10 (Mirrored Stripes)",
+        }
+    }
+
+    pub fn min_disks(&self) -> usize {
+        match self {
+            Self::None => 1,
+            Self::Raid0 | Self::Raid1 => 2,
+            Self::Raid5 => 3,
+            Self::Raid6 | Self::Raid10 => 4,
+        }
+    }
+
+    pub fn usable_size_mib(&self, member_sizes_mib: &[u64]) -> u64 {
+        let count = member_sizes_mib.len();
+        if count < self.min_disks() {
+            return 0;
+        }
+        let min_member = member_sizes_mib.iter().copied().min().unwrap_or(0);
+        match self {
+            Self::None => member_sizes_mib.first().copied().unwrap_or(0),
+            Self::Raid0 => min_member.saturating_mul(count as u64),
+            Self::Raid1 => min_member,
+            Self::Raid5 => min_member.saturating_mul(count.saturating_sub(1) as u64),
+            Self::Raid6 => min_member.saturating_mul(count.saturating_sub(2) as u64),
+            Self::Raid10 => min_member.saturating_mul((count / 2) as u64),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct RaidArrayInfo {
+    pub path: String,
+    pub name: String,
+    #[serde(default)]
+    pub level: String,
+    #[serde(default)]
+    pub size_bytes: u64,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub uuid: String,
+    #[serde(default)]
+    pub metadata_version: String,
+    #[serde(default)]
+    pub members: Vec<String>,
+    #[serde(default)]
+    pub fs_type: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub mountpoint: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct LvmPvInfo {
+    pub path: String,
+    #[serde(default)]
+    pub vg_name: String,
+    #[serde(default)]
+    pub size_bytes: u64,
+    #[serde(default)]
+    pub free_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct LvmVgInfo {
+    pub name: String,
+    #[serde(default)]
+    pub size_bytes: u64,
+    #[serde(default)]
+    pub free_bytes: u64,
+    #[serde(default)]
+    pub pvs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct LvmLvInfo {
+    pub path: String,
+    pub vg_name: String,
+    pub name: String,
+    #[serde(default)]
+    pub size_bytes: u64,
+    #[serde(default)]
+    pub fs_type: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub mountpoint: String,
+    #[serde(default)]
+    pub uuid: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
 pub enum PartitionMode {
     #[default]
     Erase,
@@ -291,6 +423,14 @@ pub struct SystemProbe {
     #[serde(default)]
     pub disks: Vec<DiskInfo>,
     #[serde(default)]
+    pub raid_arrays: Vec<RaidArrayInfo>,
+    #[serde(default)]
+    pub lvm_pvs: Vec<LvmPvInfo>,
+    #[serde(default)]
+    pub lvm_vgs: Vec<LvmVgInfo>,
+    #[serde(default)]
+    pub lvm_lvs: Vec<LvmLvInfo>,
+    #[serde(default)]
     pub checks: Vec<CheckResult>,
 }
 
@@ -339,6 +479,48 @@ pub struct PartitionOperation {
 
 fn default_gpt() -> String {
     "gpt".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum ManualRaidOp {
+    Create {
+        name: String,
+        level: RaidLevel,
+        members: Vec<String>,
+    },
+    Stop {
+        array_path: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum ManualLvmOp {
+    PvCreate {
+        device: String,
+    },
+    VgCreate {
+        vg_name: String,
+        pvs: Vec<String>,
+    },
+    VgExtend {
+        vg_name: String,
+        pv: String,
+    },
+    LvCreate {
+        vg_name: String,
+        lv_name: String,
+        size_mib: u64,
+        use_all_free: bool,
+        filesystem: String,
+        #[serde(default)]
+        label: String,
+    },
+    LvRemove {
+        vg_name: String,
+        lv_name: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -461,6 +643,18 @@ pub struct StoragePlan {
     #[serde(default = "default_erase_root_mib")]
     pub erase_root_size_mib: u64,
     #[serde(default)]
+    pub erase_use_lvm: bool,
+    #[serde(default = "default_vg_name")]
+    pub erase_vg_name: String,
+    #[serde(default)]
+    pub raid_enabled: bool,
+    #[serde(default)]
+    pub raid_level: RaidLevel,
+    #[serde(default)]
+    pub raid_disks: Vec<String>,
+    #[serde(default = "default_raid_name")]
+    pub raid_array_name: String,
+    #[serde(default)]
     pub encrypt: bool,
     #[serde(default)]
     pub luks_passphrase: String,
@@ -478,6 +672,10 @@ pub struct StoragePlan {
     pub manual: Option<ManualPartitionConfig>,
     #[serde(default)]
     pub operations: Vec<PartitionOperation>,
+    #[serde(default)]
+    pub manual_raid_ops: Vec<ManualRaidOp>,
+    #[serde(default)]
+    pub manual_lvm_ops: Vec<ManualLvmOp>,
 }
 
 fn default_swap_mib() -> u64 {
@@ -486,6 +684,14 @@ fn default_swap_mib() -> u64 {
 
 fn default_erase_root_mib() -> u64 {
     30_720
+}
+
+fn default_vg_name() -> String {
+    "vgparch".to_string()
+}
+
+fn default_raid_name() -> String {
+    "parch_root".to_string()
 }
 
 impl Default for StoragePlan {
@@ -498,6 +704,12 @@ impl Default for StoragePlan {
             swap_size_mib: 4096,
             erase_separate_home: false,
             erase_root_size_mib: 30_720,
+            erase_use_lvm: false,
+            erase_vg_name: default_vg_name(),
+            raid_enabled: false,
+            raid_level: RaidLevel::None,
+            raid_disks: Vec::new(),
+            raid_array_name: default_raid_name(),
             encrypt: false,
             luks_passphrase: String::new(),
             refresh_root_partition: String::new(),
@@ -507,6 +719,8 @@ impl Default for StoragePlan {
             alongside: None,
             manual: None,
             operations: Vec::new(),
+            manual_raid_ops: Vec::new(),
+            manual_lvm_ops: Vec::new(),
         }
     }
 }

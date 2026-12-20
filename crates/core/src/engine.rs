@@ -2,7 +2,7 @@ use eyre::Result;
 use std::path::Path;
 use toml::Value;
 
-use crate::disk::{prepare_storage, write_fstab, MountContext};
+use crate::disk::{prepare_storage, write_fstab, write_mdadm_conf, MountContext};
 use crate::model::{InstallRequest, SystemProbe, WorkerEvent};
 use crate::plugins::resolve_workflow_plugins;
 use crate::rootfs::{copy_kernel_images, extract_rootfs};
@@ -82,6 +82,7 @@ where
     let nvidia_meta = configure_nvidia(request, probe, cfg, &ctx)?;
 
     phase(4, "Building initramfs and installing bootloader", 0.86);
+    write_mdadm_conf(&prepared, &ctx)?;
     configure_mkinitcpio_and_bootloader(request, probe, &prepared, cfg, &nvidia_meta, &ctx)?;
 
     phase(

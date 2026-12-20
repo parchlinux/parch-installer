@@ -145,10 +145,35 @@ impl SummaryPage {
                 if sp.encrypt {
                     extras.push_str(&tr("summary-extra-luks"));
                 }
+                let use_raid = sp.raid_enabled
+                    && sp.raid_level != parch_installer_core::model::RaidLevel::None;
+                let need_lvm = sp.erase_use_lvm
+                    || (sp.encrypt && (sp.swap_mode.is_partition() || sp.erase_separate_home))
+                    || (use_raid && (sp.swap_mode.is_partition() || sp.erase_separate_home));
+                if need_lvm {
+                    let vg = if sp.erase_vg_name.trim().is_empty() {
+                        "vgparch"
+                    } else {
+                        sp.erase_vg_name.trim()
+                    };
+                    extras.push_str(&tr_args("summary-extra-lvm", &[("vg", vg)]));
+                }
+                if use_raid {
+                    let disks_joined = sp.raid_disks.join(", ");
+                    extras.push_str(&tr_args(
+                        "summary-extra-raid",
+                        &[("level", sp.raid_level.label()), ("disks", &disks_joined)],
+                    ));
+                }
+                let target_label = if sp.raid_enabled && !sp.raid_disks.is_empty() {
+                    format!("RAID ({})", sp.raid_disks.join(", "))
+                } else {
+                    sp.target_disk.clone()
+                };
                 tr_args(
                     "summary-storage-erase",
                     &[
-                        ("disk", &sp.target_disk),
+                        ("disk", &target_label),
                         ("fs", sp.filesystem.as_str()),
                         ("extras", &extras),
                         ("swap", sp.swap_mode.as_str()),
