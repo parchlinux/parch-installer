@@ -1,4 +1,6 @@
 use super::*;
+use crate::disk::PreparedTarget;
+use crate::model::BootloaderBackend;
 
 #[test]
 fn test_target_passwd_home_parses_exact_username() {
