@@ -440,6 +440,17 @@ impl UsersPage {
         let pw = imp.pw_row.text();
         let (level, strength_lbl) = password_strength(&pw);
         imp.pw_strength_bar.set_value(level);
+        imp.pw_strength_bar.remove_css_class("pw-level-weak");
+        imp.pw_strength_bar.remove_css_class("pw-level-fair");
+        imp.pw_strength_bar.remove_css_class("pw-level-good");
+        imp.pw_strength_bar.remove_css_class("pw-level-strong");
+        match level.round() as i32 {
+            1 => imp.pw_strength_bar.add_css_class("pw-level-weak"),
+            2 => imp.pw_strength_bar.add_css_class("pw-level-fair"),
+            3 => imp.pw_strength_bar.add_css_class("pw-level-good"),
+            4 => imp.pw_strength_bar.add_css_class("pw-level-strong"),
+            _ => {}
+        }
         imp.pw_strength_label
             .set_text(&tr_args("users-pw-prefix", &[("level", &strength_lbl)]));
 

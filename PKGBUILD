@@ -1,6 +1,6 @@
 pkgname=parch-installer
 pkgver=0.1.0
-pkgrel=27
+pkgrel=28
 pkgdesc="Native Rust GTK4/libadwaita system installer for Parch Linux"
 arch=('x86_64')
 url="https://parchlinux.com"

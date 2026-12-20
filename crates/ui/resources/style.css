@@ -262,3 +262,23 @@ spinbutton:focus-visible {
   outline: 2px solid @accent_color;
   outline-offset: 2px;
 }
+
+levelbar.pw-level-weak block.filled {
+  background-color: @error_color;
+  background-image: none;
+}
+
+levelbar.pw-level-fair block.filled {
+  background-color: @warning_color;
+  background-image: none;
+}
+
+levelbar.pw-level-good block.filled {
+  background-color: @success_color;
+  background-image: none;
+}
+
+levelbar.pw-level-strong block.filled {
+  background-color: @accent_color;
+  background-image: none;
+}
