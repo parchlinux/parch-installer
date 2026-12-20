@@ -380,7 +380,7 @@ fn find_windows_system_hive(root: &Path) -> Option<std::path::PathBuf> {
 
 fn detect_windows_control_set(hive: &Path, ctx: &MountContext) -> String {
     let hive_s = hive.to_string_lossy().to_string();
-    let script = "cd Select\npt Current\nq\n";
+    let script = "cd Select\ncat Current\nq\n";
     if let Ok(out) = ctx.run("reged", &["-e", &hive_s], Some(script), false) {
         for line in out.stdout.lines() {
             if let Some(hex_part) = line.split("0x").nth(1) {
@@ -399,8 +399,8 @@ fn detect_windows_control_set(hive: &Path, ctx: &MountContext) -> String {
     "ControlSet001".to_string()
 }
 
-pub(super) fn configure_windows_utc_registry(probe: &SystemProbe, ctx: &MountContext) {
-    let ntfs_parts: Vec<String> = probe
+pub(super) fn configure_windows_utc_registry(probe: &SystemProbe, ctx: &MountContext) -> bool {
+    let ntfs_parts: Vec<&crate::model::PartitionInfo> = probe
         .disks
         .iter()
         .filter(|d| !d.is_live_media)
@@ -409,19 +409,18 @@ pub(super) fn configure_windows_utc_registry(probe: &SystemProbe, ctx: &MountCon
             let fs_l = p.fs_type.to_lowercase();
             fs_l == "ntfs" || fs_l == "ntfs3"
         })
-        .map(|p| p.path.clone())
         .collect();
 
     if ntfs_parts.is_empty() {
         ctx.log("Warning: Windows UTC registry option enabled, but no NTFS partition was found.");
-        return;
+        return false;
     }
 
     let mnt = Path::new("/tmp/parch-win-rtc");
     let mnt_s = mnt.to_string_lossy().to_string();
 
     if ctx.dry_run {
-        let first = &ntfs_parts[0];
+        let first = &ntfs_parts[0].path;
         ctx.log(&format!(
             "[dry-run] Would mount Windows NTFS partition {first} at {mnt_s} and set RealTimeIsUniversal=1 (DWORD) via reged"
         ));
@@ -429,18 +428,18 @@ pub(super) fn configure_windows_utc_registry(probe: &SystemProbe, ctx: &MountCon
         let _ = ctx.run(
             "reged",
             &["-e", "/tmp/parch-win-rtc/Windows/System32/config/SYSTEM"],
-            Some("cd ControlSet001\\Control\\TimeZoneInformation\nnv 4 RealTimeIsUniversal\ned RealTimeIsUniversal\n1\nq\ny\n"),
+            Some("cd ControlSet001\\Control\\TimeZoneInformation\ndv RealTimeIsUniversal\nnv 4 RealTimeIsUniversal\ned RealTimeIsUniversal\n1\nq\ny\n"),
             false,
         );
         let _ = ctx.run("umount", &[&mnt_s], None, false);
-        return;
+        return true;
     }
 
     if !which_exists("reged") {
         ctx.log(
             "Warning: 'reged' (from chntpw) is not installed; skipping Windows UTC registry update.",
         );
-        return;
+        return false;
     }
 
     let mount_type = if which_exists("ntfs-3g") {
@@ -453,11 +452,25 @@ pub(super) fn configure_windows_utc_registry(probe: &SystemProbe, ctx: &MountCon
         ctx.log(&format!(
             "Warning: Failed to create {mnt_s} for Windows UTC registry update: {e}"
         ));
-        return;
+        return false;
     }
 
     let mut updated = false;
-    for part in &ntfs_parts {
+    for part_info in &ntfs_parts {
+        let part = &part_info.path;
+        if part_info.hibernated_ntfs {
+            ctx.log(&format!(
+                "Warning: Skipping hibernated/Fast-Startup NTFS partition {part} for Windows UTC registry update."
+            ));
+            continue;
+        }
+        if !part_info.mountpoint.is_empty() {
+            ctx.log(&format!(
+                "Warning: Skipping already-mounted NTFS partition {part} ({}) for Windows UTC registry update.",
+                part_info.mountpoint
+            ));
+            continue;
+        }
         let _ = ctx.run("umount", &[&mnt_s], None, false);
         let mounted = if mount_type == "ntfs-3g" {
             ctx.run("ntfs-3g", &["-o", "rw", part, &mnt_s], None, false)
@@ -480,19 +493,20 @@ pub(super) fn configure_windows_utc_registry(probe: &SystemProbe, ctx: &MountCon
             let cs = detect_windows_control_set(&hive, ctx);
             let hive_s = hive.to_string_lossy().to_string();
             let reg_script = format!(
-                "cd {cs}\\Control\\TimeZoneInformation\nnv 4 RealTimeIsUniversal\ned RealTimeIsUniversal\n1\nq\ny\n"
+                "cd {cs}\\Control\\TimeZoneInformation\ndv RealTimeIsUniversal\nnv 4 RealTimeIsUniversal\ned RealTimeIsUniversal\n1\nq\ny\n"
             );
             ctx.log(&format!(
                 "Setting Windows UTC hardware clock ({cs}\\Control\\TimeZoneInformation\\RealTimeIsUniversal = 1) on {part}..."
             ));
+            // chntpw's reged exits with status 2 when a modified hive is successfully written to disk.
             match ctx.run("reged", &["-e", &hive_s], Some(&reg_script), false) {
-                Ok(out) if out.code == 0 => {
+                Ok(out) if out.code == 2 => {
                     updated = true;
                     ctx.log("Successfully updated Windows SYSTEM registry hive for UTC clock.");
                 }
                 Ok(out) => {
                     ctx.log(&format!(
-                        "Warning: reged exited with status {} while updating {hive_s}.",
+                        "Warning: reged exited with status {} while updating {hive_s} (expected 2 when committed).",
                         out.code
                     ));
                 }
@@ -510,9 +524,10 @@ pub(super) fn configure_windows_utc_registry(probe: &SystemProbe, ctx: &MountCon
 
     if !updated {
         ctx.log(
-            "Warning: Could not locate or update Windows SYSTEM registry hive; Linux UTC was still configured.",
+            "Warning: Could not locate or update Windows SYSTEM registry hive; falling back to selected Linux RTC mode.",
         );
     }
+    updated
 }
 
 pub fn configure_parch_tuning(
@@ -523,7 +538,13 @@ pub fn configure_parch_tuning(
 ) -> Result<()> {
     let parch = &request.parch;
 
-    let use_localtime = if parch.windows_utc_registry && probe.windows_detected {
+    let win_utc_applied = if parch.windows_utc_registry && probe.windows_detected {
+        configure_windows_utc_registry(probe, ctx)
+    } else {
+        false
+    };
+
+    let use_localtime = if win_utc_applied {
         false
     } else {
         match parch.rtc_mode {
@@ -536,10 +557,6 @@ pub fn configure_parch_tuning(
         write_target_file(ctx, "etc/adjtime", "0.0 0 0.0\n0\nLOCAL\n", None)?;
     } else {
         write_target_file(ctx, "etc/adjtime", "0.0 0 0.0\n0\nUTC\n", None)?;
-    }
-
-    if parch.windows_utc_registry && probe.windows_detected {
-        configure_windows_utc_registry(probe, ctx);
     }
 
     if parch.hidpi_autoscale {
@@ -724,16 +741,31 @@ pub fn apply_plugins_to_target(
     Ok(())
 }
 
-pub(super) fn remove_target_rel(rel: &str, ctx: &MountContext) {
+fn safe_target_rel_path(target_root: &Path, rel: &str) -> Option<std::path::PathBuf> {
+    use std::path::Component;
     let clean = rel.trim_start_matches('/');
     if clean.is_empty() {
-        return;
+        return None;
     }
+    let rel_path = Path::new(clean);
+    if rel_path
+        .components()
+        .any(|c| !matches!(c, Component::Normal(_)))
+    {
+        return None;
+    }
+    Some(target_root.join(rel_path))
+}
+
+pub(super) fn remove_target_rel(rel: &str, ctx: &MountContext) {
+    let Some(tp) = safe_target_rel_path(&ctx.target_root, rel) else {
+        return;
+    };
+    let clean = rel.trim_start_matches('/');
     if ctx.dry_run {
         ctx.log(&format!("[dry-run] Would remove /{clean}"));
         return;
     }
-    let tp = ctx.target_root.join(clean);
     if tp.is_dir() && !tp.is_symlink() {
         let _ = fs::remove_dir_all(&tp);
     } else if tp.exists() || tp.is_symlink() {
@@ -742,22 +774,33 @@ pub(super) fn remove_target_rel(rel: &str, ctx: &MountContext) {
 }
 
 fn move_target_rel(src: &str, dst: &str, ctx: &MountContext) -> Result<()> {
-    let sc = src.trim_start_matches('/');
-    let dc = dst.trim_start_matches('/');
-    if sc.is_empty() || dc.is_empty() {
+    let (Some(sp), Some(dp)) = (
+        safe_target_rel_path(&ctx.target_root, src),
+        safe_target_rel_path(&ctx.target_root, dst),
+    ) else {
         return Ok(());
-    }
+    };
     if ctx.dry_run {
-        ctx.log(&format!("[dry-run] Would move /{sc} -> /{dc}"));
+        ctx.log(&format!(
+            "[dry-run] Would move /{} -> /{}",
+            src.trim_start_matches('/'),
+            dst.trim_start_matches('/')
+        ));
         return Ok(());
     }
-    let sp = ctx.target_root.join(sc);
-    let dp = ctx.target_root.join(dc);
     if sp.exists() || sp.is_symlink() {
         if let Some(p) = dp.parent() {
             fs::create_dir_all(p)?;
         }
-        fs::rename(&sp, &dp)?;
+        if let Err(err) = fs::rename(&sp, &dp) {
+            if err.raw_os_error() == Some(18) {
+                // EXDEV: cross-device move between mountpoints/subvolumes
+                fs::copy(&sp, &dp)?;
+                fs::remove_file(&sp)?;
+            } else {
+                return Err(err.into());
+            }
+        }
     }
     Ok(())
 }
@@ -773,9 +816,18 @@ pub fn run_post_install_cleanup(cfg: &Value, ctx: &MountContext) -> Result<()> {
                 "e2fsprogs",
                 "efibootmgr",
                 "f2fs-tools",
+                "gptfdisk",
+                "grub",
                 "lvm2",
                 "mdadm",
                 "os-prober",
+                "parch-grub",
+                "parch-refind",
+                "plymouth",
+                "polkit",
+                "refind",
+                "rsync",
+                "util-linux",
                 "xfsprogs",
             ];
             for pkg in keep_explicit {

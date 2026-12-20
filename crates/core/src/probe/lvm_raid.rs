@@ -51,7 +51,7 @@ pub fn probe_raid_arrays() -> Vec<RaidArrayInfo> {
         }
         let dtype = dev.get("type").and_then(JsonValue::as_str).unwrap_or("");
         let name = dev.get("name").and_then(JsonValue::as_str).unwrap_or("");
-        if !dtype.starts_with("raid") && !name.starts_with("md") {
+        if dtype == "part" || (!dtype.starts_with("raid") && !name.starts_with("md")) {
             continue;
         }
         let path = dev
@@ -261,9 +261,13 @@ pub fn probe_lvm() -> (Vec<LvmPvInfo>, Vec<LvmVgInfo>, Vec<LvmLvInfo>) {
                         let path = row
                             .get("lv_path")
                             .and_then(JsonValue::as_str)
+                            .filter(|s| !s.is_empty())
                             .map(str::to_string)
                             .unwrap_or_else(|| format!("/dev/{vg_name}/{name}"));
                         if vg_name.is_empty() || name.is_empty() {
+                            continue;
+                        }
+                        if !Path::new(&path).exists() {
                             continue;
                         }
                         let fs_type =

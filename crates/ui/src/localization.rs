@@ -74,6 +74,8 @@ impl Localizer {
         }
 
         let mut bundle = FluentBundle::new(vec![locale]);
+        // Only RTL languages need Fluent BiDi isolation marks around substituted variables.
+        bundle.set_use_isolating(is_rtl);
         match FluentResource::try_new(source.to_owned()) {
             Ok(resource) => {
                 if let Err(errors) = bundle.add_resource(resource) {
@@ -112,11 +114,15 @@ impl Localizer {
 
 /// Selects the UI language from environment variables (`PARCH_INSTALLER_LANG`, `LC_ALL`, `LC_MESSAGES`, `LANG`).
 pub fn set_language_from_environment() {
-    let locale = std::env::var("PARCH_INSTALLER_LANG")
-        .or_else(|_| std::env::var("LC_ALL"))
-        .or_else(|_| std::env::var("LC_MESSAGES"))
-        .or_else(|_| std::env::var("LANG"))
-        .unwrap_or_else(|_| "en-US".to_owned());
+    let locale = ["PARCH_INSTALLER_LANG", "LC_ALL", "LC_MESSAGES", "LANG"]
+        .into_iter()
+        .find_map(|key| {
+            std::env::var(key)
+                .ok()
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty())
+        })
+        .unwrap_or_else(|| "en-US".to_owned());
     set_language(&locale);
 }
 

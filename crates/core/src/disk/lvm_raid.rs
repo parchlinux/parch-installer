@@ -47,9 +47,12 @@ pub fn validate_raid_plan(
     for d in raid_disks {
         let trimmed = d.trim();
         if trimmed.is_empty() {
-            continue;
+            bail!("Empty device path selected in Software RAID array.");
         }
-        if !unique.insert(trimmed.to_string()) {
+        let canon = fs::canonicalize(trimmed)
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|_| trimmed.to_string());
+        if !unique.insert(canon) {
             bail!("Duplicate device '{trimmed}' selected in Software RAID array.");
         }
         ensure_manual_device_not_live(trimmed, probe)?;
@@ -71,13 +74,14 @@ pub fn validate_raid_plan(
 }
 
 pub fn sanitize_md_name(name: &str) -> String {
-    let clean: String = name
+    let mut clean: String = name
         .trim()
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
         .collect::<String>()
         .trim_start_matches('-')
         .to_string();
+    clean.truncate(32);
     if clean.is_empty() {
         "parch_root".to_string()
     } else {
@@ -346,14 +350,36 @@ pub fn write_mdadm_conf(prepared: &PreparedTarget, ctx: &MountContext) -> Result
     Ok(())
 }
 
+fn split_dm_mapper_vg_lv(rest: &str) -> Option<(String, String)> {
+    // LVM escapes literal '-' as '--' in /dev/mapper/<vg>-<lv>; split on a single '-' only.
+    let bytes = rest.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'-' {
+            if i + 1 < bytes.len() && bytes[i + 1] == b'-' {
+                i += 2;
+                continue;
+            }
+            let vg = rest[..i].replace("--", "-");
+            let lv = rest[i + 1..].replace("--", "-");
+            if !vg.is_empty() && !lv.is_empty() {
+                return Some((vg, lv));
+            }
+            return None;
+        }
+        i += 1;
+    }
+    None
+}
+
 pub(super) fn infer_lvm_vg_from_path(dev_path: &str, probe: &SystemProbe) -> Option<String> {
     if let Some(lv) = probe.lvm_lvs.iter().find(|l| l.path == dev_path) {
         return Some(lv.vg_name.clone());
     }
     if let Some(rest) = dev_path.strip_prefix("/dev/mapper/") {
-        if let Some((vg_raw, _lv_raw)) = rest.split_once('-') {
-            if !vg_raw.is_empty() {
-                return Some(vg_raw.replace("--", "-"));
+        if let Some((vg, _lv)) = split_dm_mapper_vg_lv(rest) {
+            if probe.lvm_vgs.is_empty() || probe.lvm_vgs.iter().any(|v| v.name == vg) {
+                return Some(vg);
             }
         }
     }
@@ -439,8 +465,9 @@ pub fn apply_manual_raid_and_lvm_ops(
             }
             ManualRaidOp::Stop { array_path } => {
                 ensure_manual_device_not_live(array_path, probe)?;
-                teardown_block_device(ctx, array_path);
+                super::unmount_and_teardown_holders(ctx, array_path);
                 ctx.run("mdadm", &["--stop", array_path], None, true)?;
+                prepared.raid_devices.retain(|r| r != array_path);
             }
         }
     }
@@ -449,7 +476,7 @@ pub fn apply_manual_raid_and_lvm_ops(
         match op {
             ManualLvmOp::PvCreate { device } => {
                 ensure_manual_device_not_live(device, probe)?;
-                teardown_block_device(ctx, device);
+                super::unmount_and_teardown_holders(ctx, device);
                 ctx.run("pvcreate", &["-ff", "-y", device], None, true)?;
             }
             ManualLvmOp::VgCreate { vg_name, pvs } => {
@@ -459,7 +486,7 @@ pub fn apply_manual_raid_and_lvm_ops(
                 }
                 for pv in pvs {
                     ensure_manual_device_not_live(pv, probe)?;
-                    teardown_block_device(ctx, pv);
+                    super::unmount_and_teardown_holders(ctx, pv);
                     ctx.run("pvcreate", &["-ff", "-y", pv], None, true)?;
                 }
                 let mut args = vec!["-y", vg.as_str()];
@@ -472,7 +499,7 @@ pub fn apply_manual_raid_and_lvm_ops(
             ManualLvmOp::VgExtend { vg_name, pv } => {
                 let vg = validate_lvm_vg_name(vg_name)?;
                 ensure_manual_device_not_live(pv, probe)?;
-                teardown_block_device(ctx, pv);
+                super::unmount_and_teardown_holders(ctx, pv);
                 ctx.run("pvcreate", &["-ff", "-y", pv], None, true)?;
                 ctx.run("vgextend", &["-y", &vg, pv], None, true)?;
             }
@@ -486,6 +513,11 @@ pub fn apply_manual_raid_and_lvm_ops(
             } => {
                 let vg = validate_lvm_vg_name(vg_name)?;
                 let lv = validate_lvm_vg_name(lv_name)?;
+                if let Some(vg_info) = probe.lvm_vgs.iter().find(|v| v.name == vg) {
+                    for pv in &vg_info.pvs {
+                        ensure_manual_device_not_live(pv, probe)?;
+                    }
+                }
                 let sz_flag;
                 let mut args = vec!["-y"];
                 if *use_all_free || *size_mib == 0 {
@@ -514,7 +546,7 @@ pub fn apply_manual_raid_and_lvm_ops(
                 let lv = validate_lvm_vg_name(lv_name)?;
                 let lv_path = format!("/dev/{vg}/{lv}");
                 ensure_manual_device_not_live(&lv_path, probe)?;
-                teardown_block_device(ctx, &lv_path);
+                super::unmount_and_teardown_holders(ctx, &lv_path);
                 ctx.run("lvremove", &["-f", &lv_path], None, true)?;
             }
         }

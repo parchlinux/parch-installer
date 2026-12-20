@@ -35,11 +35,13 @@ fn main() -> Result<()> {
         .unwrap_or_else(|| "parch-installer".into())];
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--config-dir" => {
-                if let Some(v) = args.next() {
-                    config_dir = Some(PathBuf::from(v));
+            "--config-dir" => match args.next() {
+                Some(v) if !v.starts_with('-') => config_dir = Some(PathBuf::from(v)),
+                _ => {
+                    eprintln!("Option '--config-dir' requires a directory argument.");
+                    std::process::exit(2);
                 }
-            }
+            },
             "--dry-run" => dry_run = true,
             "--check-config" => check_config = true,
             "-h" | "--help" => {

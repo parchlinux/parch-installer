@@ -1927,9 +1927,12 @@ impl PartitionPage {
         {
             let mut st = state.borrow_mut();
             st.request.storage.operations.clear();
+            st.request.storage.manual_raid_ops.clear();
+            st.request.storage.manual_lvm_ops.clear();
             st.request.storage.alongside = None;
             st.request.storage.manual = None;
         }
+        imp.manual_lv_mounts.borrow_mut().clear();
 
         for d in &eligible {
             let kind = if d.is_rotational { "HDD" } else { "SSD/NVMe" };
@@ -2287,8 +2290,15 @@ impl PartitionPage {
         let disk = self.active_manual_disk();
         let slot = self.selected_slot();
         imp.new_table_btn.set_sensitive(disk.is_some());
-        imp.revert_btn
-            .set_sensitive(!state.borrow().request.storage.operations.is_empty());
+        {
+            let st = state.borrow();
+            let sp = &st.request.storage;
+            imp.revert_btn.set_sensitive(
+                !(sp.operations.is_empty()
+                    && sp.manual_raid_ops.is_empty()
+                    && sp.manual_lvm_ops.is_empty()),
+            );
+        }
 
         match (disk, slot) {
             (Some(_), Some(s)) if s.is_free => {
@@ -3281,11 +3291,27 @@ impl PartitionPage {
         let target_uefi = st.request.parch.effective_target_uefi(&st.probe);
         match sp.mode {
             PartitionMode::Erase => {
-                if sp.target_disk.is_empty() {
+                if sp.target_disk.is_empty() && !sp.raid_enabled {
                     return Err("Please select an eligible target disk before continuing.".into());
                 }
-                if sp.encrypt && sp.luks_passphrase.len() < 4 {
+                if sp.encrypt && sp.luks_passphrase.chars().count() < 4 {
                     return Err("LUKS encryption passphrase must be at least 4 characters.".into());
+                }
+                let use_raid = sp.raid_enabled && sp.raid_level != RaidLevel::None;
+                if use_raid {
+                    parch_installer_core::disk::validate_raid_plan(
+                        sp.raid_level,
+                        &sp.raid_disks,
+                        &st.probe,
+                    )
+                    .map_err(|e| format!("{e:#}"))?;
+                }
+                let will_need_lvm = sp.erase_use_lvm
+                    || ((sp.erase_separate_home || sp.swap_mode.is_partition())
+                        && (sp.encrypt || use_raid));
+                if will_need_lvm {
+                    parch_installer_core::disk::validate_lvm_vg_name(&sp.erase_vg_name)
+                        .map_err(|e| format!("{e:#}"))?;
                 }
                 let efi_mib = if target_uefi {
                     get_u64(&st.cfg, "partition", "efi_size_mib", 512)
@@ -3297,20 +3323,38 @@ impl PartitionPage {
                 } else {
                     0
                 };
-                let disk_mib = st
-                    .probe
-                    .disks
-                    .iter()
-                    .find(|d| d.path == sp.target_disk)
-                    .map(|d| d.size_bytes / (1024 * 1024))
-                    .unwrap_or(0);
-                let boot_mib = if sp.encrypt
+                let boot_mib = if (sp.encrypt || will_need_lvm || use_raid)
                     && st.request.parch.bootloader == BootloaderBackend::Refind
                     && target_uefi
                 {
                     1024
                 } else {
                     0
+                };
+                let disk_mib = if use_raid {
+                    let per_member: Vec<u64> = sp
+                        .raid_disks
+                        .iter()
+                        .map(|path| {
+                            st.probe
+                                .disks
+                                .iter()
+                                .find(|d| &d.path == path)
+                                .map(|d| {
+                                    (d.size_bytes / (1024 * 1024))
+                                        .saturating_sub(efi_mib + boot_mib)
+                                })
+                                .unwrap_or(0)
+                        })
+                        .collect();
+                    sp.raid_level.usable_size_mib(&per_member) + efi_mib + boot_mib
+                } else {
+                    st.probe
+                        .disks
+                        .iter()
+                        .find(|d| d.path == sp.target_disk)
+                        .map(|d| d.size_bytes / (1024 * 1024))
+                        .unwrap_or(0)
                 };
                 if sp.erase_separate_home {
                     let root_req = sp.erase_root_size_mib.max(12_288);

@@ -27,6 +27,10 @@ fn raid_level_usable_capacity_matches_standard_formulas() {
         RaidLevel::Raid10.usable_size_mib(&[100, 100, 100, 100]),
         200
     );
+    assert_eq!(
+        RaidLevel::Raid10.usable_size_mib(&[100, 100, 100, 100, 100]),
+        0
+    );
     assert_eq!(RaidLevel::Raid5.usable_size_mib(&[100, 100]), 0);
 }
 
@@ -87,6 +91,15 @@ fn validate_raid_plan_enforces_disk_count_uniqueness_and_live_guard() {
         &probe
     )
     .is_err());
+    assert!(validate_raid_plan(
+        RaidLevel::Raid1,
+        &["/dev/sda".into(), "/dev/sdb".into(), "".into()],
+        &probe
+    )
+    .is_err());
+    assert!(!crate::plugins::is_valid_plugin_id("../../tmp/evil"));
+    assert!(!crate::plugins::is_valid_plugin_id("/tmp/evil"));
+    assert!(crate::plugins::is_valid_plugin_id("post_extras"));
 }
 
 #[test]
@@ -115,7 +128,7 @@ fn btrfs_subvolumes_auto_created_and_mounted_dry_run() {
     .expect("format_and_mount_root dry-run");
 
     let names: Vec<&str> = subvols.iter().map(|(_, s)| s.as_str()).collect();
-    assert_eq!(names, vec!["/@", "/@home", "/@cache", "/@log", "/@swap"]);
+    assert_eq!(names, vec!["/@", "/@home", "/@swap", "/@cache", "/@log"]);
 
     let joined = logs.lock().map(|g| g.join("\n")).unwrap_or_default();
     for expected in [

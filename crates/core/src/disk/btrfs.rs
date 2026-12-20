@@ -93,6 +93,8 @@ pub(super) fn format_and_mount_root(
     if has_separate_home {
         subvols.retain(|(mp, _)| mp != "/home");
     }
+    // Sort by subvolume path depth so parent subvolumes are created before nested children.
+    subvols.sort_by_key(|(_, s)| s.trim_matches('/').split('/').count());
     let top_mount = Path::new("/tmp/parch-btrfs-top");
     ensure_clean_temp_mount(ctx, top_mount)?;
     let top_str = top_mount.to_string_lossy().to_string();
@@ -122,6 +124,15 @@ pub(super) fn format_and_mount_root(
     }
     let _ = ctx.run("umount", &[&top_str], None, false);
 
+    // Mount in mountpoint depth order so parents are mounted before nested children.
+    subvols.sort_by_key(|(mp, _)| {
+        let t = mp.trim_matches('/');
+        if t.is_empty() {
+            0
+        } else {
+            t.split('/').count()
+        }
+    });
     let root_sub = subvols
         .iter()
         .find(|(mp, _)| mp == "/")
@@ -136,11 +147,7 @@ pub(super) fn format_and_mount_root(
         if mp == "/" {
             continue;
         }
-        let base = if mp == "/swap" {
-            "nodatacow,noatime"
-        } else {
-            opts_base
-        };
+        let base = if mp == "/swap" { "noatime" } else { opts_base };
         let opts = format!("{base},subvol={}", sub.trim_start_matches('/'));
         let dst = ctx.target_root.join(mp.trim_start_matches('/'));
         ctx.mount(root_dev, &dst, Some(&opts))?;
@@ -156,7 +163,7 @@ pub(super) fn setup_swapfile(
     swap_size_mib: u64,
     total_ram_bytes: u64,
 ) -> Result<()> {
-    if swap_mode == SwapMode::None {
+    if !matches!(swap_mode, SwapMode::File | SwapMode::FileHibernate) {
         return Ok(());
     }
 
@@ -166,6 +173,9 @@ pub(super) fn setup_swapfile(
     } else {
         swap_size_mib
     };
+    if effective_mib == 0 {
+        return Ok(());
+    }
 
     let (swapfile, target_rel) = if prepared.filesystem == FilesystemType::Btrfs {
         let dir = ctx.target_root.join("swap");
@@ -195,6 +205,10 @@ pub(super) fn setup_swapfile(
             true,
         )?;
     } else {
+        if prepared.filesystem == FilesystemType::Btrfs {
+            let _ = ctx.run("truncate", &["-s", "0", &sf_str], None, false);
+            let _ = ctx.run("chattr", &["+C", &sf_str], None, false);
+        }
         let of_arg = format!("of={sf_str}");
         let count_arg = format!("count={effective_mib}");
         ctx.run(
@@ -212,8 +226,9 @@ pub(super) fn setup_swapfile(
     prepared.swapfile_path = target_rel;
 
     if swap_mode.is_hibernate() {
-        prepared.resume_uuid = blkid_uuid(&prepared.root_partition, ctx.dry_run);
+        let root_uuid = blkid_uuid(&prepared.root_partition, ctx.dry_run);
         if ctx.dry_run {
+            prepared.resume_uuid = root_uuid;
             prepared.resume_offset = "0".to_string();
         } else if prepared.filesystem == FilesystemType::Btrfs {
             let out = ctx.run(
@@ -222,8 +237,10 @@ pub(super) fn setup_swapfile(
                 None,
                 false,
             )?;
-            if out.code == 0 && out.stdout.trim().chars().all(|c| c.is_ascii_digit()) {
-                prepared.resume_offset = out.stdout.trim().to_string();
+            let off = out.stdout.trim();
+            if out.code == 0 && !off.is_empty() && off.chars().all(|c| c.is_ascii_digit()) {
+                prepared.resume_uuid = root_uuid;
+                prepared.resume_offset = off.to_string();
             }
         } else {
             let out = ctx.run("filefrag", &["-v", &sf_str], None, false)?;
@@ -231,7 +248,8 @@ pub(super) fn setup_swapfile(
                 let cols: Vec<&str> = line.split_whitespace().collect();
                 if cols.len() >= 4 && cols[0].starts_with("0:") {
                     let off = cols[3].trim_end_matches('.');
-                    if off.chars().all(|c| c.is_ascii_digit()) {
+                    if !off.is_empty() && off.chars().all(|c| c.is_ascii_digit()) {
+                        prepared.resume_uuid = root_uuid;
                         prepared.resume_offset = off.to_string();
                     }
                     break;

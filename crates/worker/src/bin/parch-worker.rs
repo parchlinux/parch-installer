@@ -16,16 +16,25 @@ use parch_installer_core::probe::{probe_refresh_home, probe_system, scan_migrati
 const LOCK_PATH: &str = "/var/lock/parch-installer.lock";
 const SESSION_LOG_PATH: &str = "/tmp/parch-installer.log";
 
-fn acquire_process_lock() -> Option<nix::fcntl::Flock<fs::File>> {
-    if let Ok(file) = OpenOptions::new()
+fn acquire_process_lock() -> std::result::Result<nix::fcntl::Flock<fs::File>, String> {
+    if let Some(parent) = Path::new(LOCK_PATH).parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let file = OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
         .open(LOCK_PATH)
-    {
-        return nix::fcntl::Flock::lock(file, nix::fcntl::FlockArg::LockExclusiveNonblock).ok();
-    }
-    None
+        .map_err(|e| format!("Failed to open lock file {LOCK_PATH}: {e}"))?;
+    nix::fcntl::Flock::lock(file, nix::fcntl::FlockArg::LockExclusiveNonblock).map_err(
+        |(_f, errno)| {
+            if errno == nix::errno::Errno::EWOULDBLOCK || errno == nix::errno::Errno::EAGAIN {
+                format!("Another installation process holds {LOCK_PATH}.")
+            } else {
+                format!("Failed to lock {LOCK_PATH}: {errno}")
+            }
+        },
+    )
 }
 
 fn emit_event(ev: &WorkerEvent, log_file: &Arc<Mutex<Option<fs::File>>>) {
@@ -64,23 +73,29 @@ fn main() -> Result<()> {
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--config-dir" => {
-                if let Some(v) = args.next() {
-                    config_dir = Some(PathBuf::from(v));
+            "--config-dir" => match args.next() {
+                Some(v) if !v.starts_with('-') => config_dir = Some(PathBuf::from(v)),
+                _ => {
+                    eprintln!("Option '--config-dir' requires a directory argument.");
+                    std::process::exit(2);
                 }
-            }
-            "--plan" => {
-                if let Some(v) = args.next() {
-                    plan_file = Some(PathBuf::from(v));
+            },
+            "--plan" => match args.next() {
+                Some(v) if !v.starts_with('-') => plan_file = Some(PathBuf::from(v)),
+                _ => {
+                    eprintln!("Option '--plan' requires a file argument.");
+                    std::process::exit(2);
                 }
-            }
+            },
             "--probe" => do_probe = true,
             "--scan-migration" => do_scan_migration = true,
-            "--probe-refresh-home" => {
-                if let Some(v) = args.next() {
-                    probe_refresh_home_part = Some(v);
+            "--probe-refresh-home" => match args.next() {
+                Some(v) if !v.starts_with('-') => probe_refresh_home_part = Some(v),
+                _ => {
+                    eprintln!("Option '--probe-refresh-home' requires a partition path argument.");
+                    std::process::exit(2);
                 }
-            }
+            },
             "--check-config" => do_check_config = true,
             "--dry-run" => dry_run = true,
             "-h" | "--help" => {
@@ -125,24 +140,17 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    let log_handle = Arc::new(Mutex::new(
-        OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(SESSION_LOG_PATH)
-            .ok(),
-    ));
+    let log_handle = Arc::new(Mutex::new(None));
 
     if let Some(plan_path) = plan_file {
         let _lock = if !dry_run && nix::unistd::geteuid().is_root() {
             match acquire_process_lock() {
-                Some(f) => Some(f),
-                None => {
+                Ok(f) => Some(f),
+                Err(details) => {
                     emit_event(
                         &WorkerEvent::Failed {
                             title: "Installer Already Running".to_string(),
-                            details: format!("Another installation process holds {LOCK_PATH}."),
+                            details,
                         },
                         &log_handle,
                     );
@@ -152,6 +160,14 @@ fn main() -> Result<()> {
         } else {
             None
         };
+        if let Ok(mut guard) = log_handle.lock() {
+            *guard = OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(SESSION_LOG_PATH)
+                .ok();
+        }
         tracing::info!(plan = %plan_path.display(), dry_run, "starting install from plan file");
         let raw = fs::read_to_string(&plan_path)
             .with_context(|| format!("Failed to read {}", plan_path.display()))?;
@@ -190,7 +206,15 @@ fn main() -> Result<()> {
     for line_res in stdin.lock().lines() {
         let line = match line_res {
             Ok(l) => l,
-            Err(_) => break,
+            Err(err) => {
+                emit_event(
+                    &WorkerEvent::Error {
+                        message: format!("IPC stdin read error: {err}"),
+                    },
+                    &log_handle,
+                );
+                return Err(err.into());
+            }
         };
         let trimmed = line.trim();
         if trimmed.is_empty() {
@@ -228,14 +252,12 @@ fn main() -> Result<()> {
                 tracing::info!(dry_run = use_dry, "starting installation request");
                 let _lock = if !use_dry && nix::unistd::geteuid().is_root() {
                     match acquire_process_lock() {
-                        Some(f) => Some(f),
-                        None => {
+                        Ok(f) => Some(f),
+                        Err(details) => {
                             emit_event(
                                 &WorkerEvent::Failed {
                                     title: "Installer Already Running".to_string(),
-                                    details: format!(
-                                        "Another installation process holds {LOCK_PATH}."
-                                    ),
+                                    details,
                                 },
                                 &log_handle,
                             );
@@ -245,8 +267,21 @@ fn main() -> Result<()> {
                 } else {
                     None
                 };
+                if let Ok(mut guard) = log_handle.lock() {
+                    *guard = OpenOptions::new()
+                        .create(true)
+                        .write(true)
+                        .truncate(true)
+                        .open(SESSION_LOG_PATH)
+                        .ok();
+                }
 
-                let sys_probe = probe.unwrap_or_else(|| probe_system(&cfg));
+                // Always perform a fresh root-level probe on real installs instead of trusting unprivileged IPC data.
+                let sys_probe = if use_dry {
+                    probe.unwrap_or_else(|| probe_system(&cfg))
+                } else {
+                    probe_system(&cfg)
+                };
                 let log_c = Arc::clone(&log_handle);
                 let res = execute_install(
                     &request,

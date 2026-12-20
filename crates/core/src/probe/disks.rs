@@ -3,6 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use super::gpu::run_cmd_stdout_any_status;
 use super::run_cmd_stdout;
 use crate::model::{is_extended_part_type, is_mbr_table, DiskInfo, PartitionInfo};
 
@@ -10,7 +11,8 @@ fn check_smart_health(disk_path: &str) -> Option<bool> {
     if !nix::unistd::geteuid().is_root() {
         return None;
     }
-    let out = run_cmd_stdout("smartctl", &["-H", "-j", disk_path]);
+    // smartctl returns a non-zero exit bitmask when health fails while still emitting valid JSON.
+    let out = run_cmd_stdout_any_status("smartctl", &["-H", "-j", disk_path]);
     if out.is_empty() {
         return None;
     }
@@ -27,16 +29,27 @@ fn detect_live_boot_source_disk() -> Option<String> {
     if src_raw.is_empty() || !src_raw.starts_with("/dev/") {
         return None;
     }
-    let src = fs::canonicalize(src_raw)
+    let mut cur = fs::canonicalize(src_raw)
         .ok()
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|| src_raw.to_string());
-    let pkname = run_cmd_stdout("lsblk", &["-no", "PKNAME", &src]);
-    if !pkname.is_empty() {
-        Some(format!("/dev/{pkname}"))
-    } else {
-        Some(src)
+    for _ in 0..8 {
+        let dtype = run_cmd_stdout("lsblk", &["-d", "-no", "TYPE", &cur]);
+        if dtype == "disk" {
+            return Some(cur);
+        }
+        let pkname = run_cmd_stdout("lsblk", &["-d", "-no", "PKNAME", &cur]);
+        let next_name = pkname.lines().next().unwrap_or("").trim();
+        if next_name.is_empty() {
+            return Some(cur);
+        }
+        let next = format!("/dev/{next_name}");
+        if next == cur {
+            return Some(cur);
+        }
+        cur = next;
     }
+    Some(cur)
 }
 
 fn probe_min_shrink_and_hibernation(part: &mut PartitionInfo) {
@@ -202,7 +215,7 @@ pub fn probe_disks() -> Vec<DiskInfo> {
                     .map(str::to_string)
                     .unwrap_or_else(|| format!("/dev/{cname}"));
                 let start_sectors = child.get("start").and_then(JsonValue::as_u64).unwrap_or(0);
-                let p_sec = child
+                let _p_sec = child
                     .get("log-sec")
                     .and_then(JsonValue::as_u64)
                     .unwrap_or(log_sec);
@@ -226,10 +239,12 @@ pub fn probe_disks() -> Vec<DiskInfo> {
                     .and_then(JsonValue::as_str)
                     .unwrap_or("")
                     .to_string();
-                let os_hint = if fs_type.eq_ignore_ascii_case("ntfs") {
+                let os_hint = if matches!(fs_type.to_lowercase().as_str(), "ntfs" | "ntfs3") {
                     "Windows (NTFS)".to_string()
-                } else if matches!(fs_type.as_str(), "ext4" | "btrfs" | "xfs")
-                    && !matches!(label.as_str(), "EFI" | "BOOT")
+                } else if matches!(
+                    fs_type.to_lowercase().as_str(),
+                    "ext4" | "ext3" | "btrfs" | "xfs"
+                ) && !matches!(label.to_uppercase().as_str(), "EFI" | "BOOT")
                 {
                     format!("Linux ({fs_type})")
                 } else {
@@ -240,7 +255,8 @@ pub fn probe_disks() -> Vec<DiskInfo> {
                     path: cpath,
                     name: cname,
                     size_bytes: child.get("size").and_then(JsonValue::as_u64).unwrap_or(0),
-                    start_bytes: start_sectors * p_sec,
+                    // lsblk START is always expressed in 512-byte kernel sectors, even on 4Kn disks.
+                    start_bytes: start_sectors.saturating_mul(512),
                     number: num,
                     fs_type,
                     label,
@@ -360,12 +376,16 @@ fn resolve_mbr_extended_sizes(
 
 pub(super) fn detect_windows_installed(disks: &[DiskInfo]) -> bool {
     for disk in disks {
+        if disk.is_live_media {
+            continue;
+        }
         for part in &disk.partitions {
-            if part.fs_type.eq_ignore_ascii_case("ntfs") {
+            let fs_l = part.fs_type.to_lowercase();
+            if fs_l == "ntfs" || fs_l == "ntfs3" {
                 return true;
             }
             let lbl = part.label.to_lowercase();
-            if matches!(lbl.as_str(), "windows" | "system reserved" | "recovery") {
+            if matches!(lbl.as_str(), "windows" | "system reserved") {
                 return true;
             }
         }

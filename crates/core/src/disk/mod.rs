@@ -63,6 +63,49 @@ fn resolve_dm_backing_partition(dm_path: &str) -> String {
     dm_path.to_string()
 }
 
+fn is_whole_block_device(dev_path: &str) -> bool {
+    let base = block_dev_basename(dev_path);
+    if base.is_empty() {
+        return false;
+    }
+    let sys_entry = Path::new("/sys/class/block").join(base);
+    sys_entry.is_dir() && !sys_entry.join("partition").exists()
+}
+
+pub(super) fn collect_leaf_block_devices(dev_path: &str) -> Vec<String> {
+    let mut leaves = Vec::new();
+    let mut visited = BTreeSet::new();
+    let mut stack = vec![dev_path.to_string()];
+
+    while let Some(cur) = stack.pop() {
+        let can = fs::canonicalize(&cur)
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or(cur);
+        if !visited.insert(can.clone()) {
+            continue;
+        }
+        let name = block_dev_basename(&can);
+        if name.starts_with("dm-") || name.starts_with("md") {
+            let slaves_dir = Path::new("/sys/class/block").join(name).join("slaves");
+            let mut found_slave = false;
+            if let Ok(entries) = fs::read_dir(slaves_dir) {
+                for entry in entries.flatten() {
+                    let sname = entry.file_name().to_string_lossy().to_string();
+                    if !sname.is_empty() {
+                        found_slave = true;
+                        stack.push(format!("/dev/{sname}"));
+                    }
+                }
+            }
+            if found_slave {
+                continue;
+            }
+        }
+        leaves.push(can);
+    }
+    leaves
+}
+
 pub fn parent_disk_path(part_path: &str) -> String {
     let resolved = if part_path.starts_with("/dev/") {
         let can = fs::canonicalize(part_path)
@@ -76,6 +119,11 @@ pub fn parent_disk_path(part_path: &str) -> String {
     } else {
         part_path.to_string()
     };
+
+    // Never strip digits from a whole disk node like /dev/nvme0n1, /dev/mmcblk0, /dev/loop0, /dev/md127.
+    if resolved.starts_with("/dev/") && is_whole_block_device(&resolved) {
+        return resolved;
+    }
 
     let without_digits = resolved.trim_end_matches(|c: char| c.is_ascii_digit());
     if let Some(stripped_p) = without_digits.strip_suffix('p') {
@@ -334,12 +382,31 @@ impl Drop for MountContext {
 }
 
 pub(super) fn ensure_not_live_media(disk_path: &str, probe: &SystemProbe) -> Result<()> {
-    if probe
-        .disks
-        .iter()
-        .any(|d| d.path == disk_path && d.is_live_media)
-    {
-        bail!("Refusing destructive operation on live boot media disk {disk_path}.");
+    let trimmed = disk_path.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let leaves = collect_leaf_block_devices(trimmed);
+    for leaf in leaves {
+        let leaf_disk = parent_disk_path(&leaf);
+        let leaf_can = fs::canonicalize(&leaf_disk)
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|_| leaf_disk.clone());
+        for d in probe.disks.iter().filter(|d| d.is_live_media) {
+            let d_can = fs::canonicalize(&d.path)
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_else(|_| d.path.clone());
+            if d.path == trimmed
+                || d.path == leaf
+                || d.path == leaf_disk
+                || d_can == leaf_can
+                || d.partitions
+                    .iter()
+                    .any(|p| p.path == trimmed || p.path == leaf)
+            {
+                bail!("Refusing destructive operation on live boot media device {trimmed}.");
+            }
+        }
     }
     Ok(())
 }
@@ -544,6 +611,27 @@ fn teardown_sys_holders(
             }
         }
     }
+}
+
+/// Unmount filesystems, disable swap, and tear down child holders WITHOUT stopping/deactivating
+/// `dev_path` itself (safe to call on LVM LVs, LUKS mappers, and mdadm arrays before mkfs/mount/pvcreate).
+pub(super) fn unmount_and_teardown_holders(ctx: &MountContext, dev_path: &str) {
+    if dev_path.is_empty() {
+        return;
+    }
+    if ctx.dry_run {
+        let _ = ctx.run("swapoff", &[dev_path], None, false);
+        let _ = ctx.run("umount", &[dev_path], None, false);
+        return;
+    }
+    let active_swaps = read_active_swaps();
+    let base = block_dev_basename(dev_path);
+    teardown_sys_holders(ctx, base, &active_swaps, 0);
+    if active_swaps.contains(dev_path) {
+        let _ = ctx.run("swapoff", &[dev_path], None, false);
+    }
+    unmount_device_targets(ctx, dev_path);
+    let _ = ctx.run("udevadm", &["settle"], None, false);
 }
 
 /// Unmount filesystems, disable swap, deactivate LVM, and close LUKS/dm-crypt holders on `dev_path`.

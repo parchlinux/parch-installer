@@ -69,8 +69,11 @@ fn detect_total_ram_bytes() -> u64 {
 
 fn detect_power_supply() -> (bool, Option<bool>, Option<u8>) {
     let mut has_battery = false;
-    let mut on_ac: Option<bool> = None;
-    let mut battery_pct: Option<u8> = None;
+    let mut saw_mains = false;
+    let mut any_mains_online = false;
+    let mut battery_on_ac: Option<bool> = None;
+    let mut battery_pct_sum: u64 = 0;
+    let mut battery_pct_count: u64 = 0;
 
     let Ok(entries) = fs::read_dir(SYSFS_POWER) else {
         return (false, Some(true), None);
@@ -78,6 +81,13 @@ fn detect_power_supply() -> (bool, Option<bool>, Option<u8>) {
 
     for entry in entries.flatten() {
         let dir = entry.path();
+        let scope = fs::read_to_string(dir.join("scope"))
+            .unwrap_or_default()
+            .trim()
+            .to_lowercase();
+        if scope == "device" {
+            continue;
+        }
         let ptype = fs::read_to_string(dir.join("type"))
             .unwrap_or_default()
             .trim()
@@ -85,15 +95,21 @@ fn detect_power_supply() -> (bool, Option<bool>, Option<u8>) {
         if ptype == "mains" {
             let online = fs::read_to_string(dir.join("online")).unwrap_or_default();
             match online.trim() {
-                "1" => on_ac = Some(true),
-                "0" => on_ac = Some(false),
+                "1" => {
+                    saw_mains = true;
+                    any_mains_online = true;
+                }
+                "0" => {
+                    saw_mains = true;
+                }
                 _ => {}
             }
         } else if ptype == "battery" {
             has_battery = true;
             if let Ok(cap) = fs::read_to_string(dir.join("capacity")) {
                 if let Ok(val) = cap.trim().parse::<u8>() {
-                    battery_pct = Some(val);
+                    battery_pct_sum += val as u64;
+                    battery_pct_count += 1;
                 }
             }
             let status = fs::read_to_string(dir.join("status"))
@@ -101,18 +117,25 @@ fn detect_power_supply() -> (bool, Option<bool>, Option<u8>) {
                 .trim()
                 .to_lowercase();
             if status == "discharging" {
-                on_ac = Some(false);
+                battery_on_ac = Some(false);
             } else if matches!(status.as_str(), "charging" | "full" | "not charging")
-                && on_ac.is_none()
+                && battery_on_ac.is_none()
             {
-                on_ac = Some(true);
+                battery_on_ac = Some(true);
             }
         }
     }
 
-    if !has_battery && on_ac.is_none() {
-        on_ac = Some(true);
-    }
+    let on_ac = if saw_mains {
+        Some(any_mains_online)
+    } else if battery_on_ac.is_some() {
+        battery_on_ac
+    } else if !has_battery {
+        Some(true)
+    } else {
+        None
+    };
+    let battery_pct = (battery_pct_count > 0).then(|| (battery_pct_sum / battery_pct_count) as u8);
     (has_battery, on_ac, battery_pct)
 }
 
@@ -205,7 +228,11 @@ pub fn build_welcome_checks(cfg: &Value, probe: &SystemProbe) -> Vec<CheckResult
         status: power_status,
     });
 
-    let smart_vals: Vec<bool> = disks.iter().filter_map(|d| d.smart_healthy).collect();
+    let smart_vals: Vec<bool> = disks
+        .iter()
+        .filter(|d| !d.is_live_media)
+        .filter_map(|d| d.smart_healthy)
+        .collect();
     let (smart_status, smart_details) = if smart_vals.iter().any(|&v| !v) {
         (
             CheckStatus::Warn,

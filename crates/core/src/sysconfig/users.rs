@@ -1,4 +1,4 @@
-use eyre::Result;
+use eyre::{bail, Result};
 use std::fs;
 use std::path::Path;
 use toml::Value;
@@ -40,11 +40,12 @@ fn remove_live_user_account(ctx: &MountContext, live_user: &str) {
     }
     // Arch/Parch live images usually lack /var/spool/mail/<live_user>; removing the home
     // directory here avoids a spurious `userdel: ... mail spool ... not found` warning.
-    let _ = chroot_run(ctx, &["userdel", live_user], None, false);
-    let home_rel = home_inside.trim_start_matches('/');
-    if !home_rel.is_empty() && home_rel != "home" && !home_rel.contains("..") {
+    let _ = chroot_run(ctx, &["userdel", "--", live_user], None, false);
+    let home_rel = home_inside.trim_matches('/');
+    if !home_rel.is_empty() && home_rel != "home" && home_rel != "root" && !home_rel.contains("..")
+    {
         let host_home = ctx.target_root.join(home_rel);
-        if host_home.exists() {
+        if host_home.exists() && !host_home.is_symlink() {
             let _ = fs::remove_dir_all(host_home);
         }
     }
@@ -431,7 +432,7 @@ pub(super) fn configure_display_manager_autologin(
                 &existing,
                 "[daemon]",
                 &[
-                    ("AutomaticLoginEnable", Some("True")),
+                    ("AutomaticLoginEnable", Some("true")),
                     ("AutomaticLogin", Some(uname)),
                     ("TimedLoginEnable", None),
                     ("TimedLogin", None),
@@ -444,7 +445,7 @@ pub(super) fn configure_display_manager_autologin(
                 &existing,
                 "[daemon]",
                 &[
-                    ("AutomaticLoginEnable", Some("False")),
+                    ("AutomaticLoginEnable", Some("false")),
                     ("AutomaticLogin", None),
                     ("TimedLoginEnable", None),
                     ("TimedLogin", None),
@@ -467,7 +468,11 @@ pub fn configure_users_and_hostname(
     let hostname = if user.hostname.trim().is_empty() {
         "parch"
     } else {
-        user.hostname.trim()
+        let h = user.hostname.trim();
+        if h.contains('\n') || h.contains('\r') || h.contains(char::is_whitespace) {
+            bail!("Invalid hostname '{h}': whitespace and newlines are not allowed.");
+        }
+        h
     };
 
     write_target_file(ctx, "etc/hostname", &format!("{hostname}\n"), None)?;
@@ -484,10 +489,23 @@ pub fn configure_users_and_hostname(
     }
 
     if !user.username.is_empty() {
-        let user_exists = target_passwd_home(ctx, &user.username).is_some();
-        let home_existed_before =
-            !ctx.dry_run && ctx.target_root.join("home").join(&user.username).is_dir();
+        let uname = &user.username;
+        if uname.starts_with('-')
+            || uname.contains(':')
+            || uname.contains('/')
+            || uname.contains("..")
+            || uname.contains('\n')
+            || uname.contains('\r')
+            || uname.contains(char::is_whitespace)
+        {
+            bail!("Invalid username '{uname}'.");
+        }
+        let user_exists = target_passwd_home(ctx, uname).is_some();
+        let home_existed_before = !ctx.dry_run && ctx.target_root.join("home").join(uname).is_dir();
         let full_name = user.full_name.trim().to_string();
+        if full_name.contains(':') || full_name.contains('\n') || full_name.contains('\r') {
+            bail!("Full name may not contain ':' or newlines.");
+        }
         if user_exists {
             let mut args = vec![
                 "usermod",
@@ -500,7 +518,8 @@ pub fn configure_users_and_hostname(
                 args.push("-c");
                 args.push(&full_name);
             }
-            args.push(&user.username);
+            args.push("--");
+            args.push(uname);
             chroot_run(ctx, &args, None, true)?;
         } else {
             let mut args = vec![
@@ -515,33 +534,42 @@ pub fn configure_users_and_hostname(
                 args.push("-c");
                 args.push(&full_name);
             }
-            args.push(&user.username);
+            args.push("--");
+            args.push(uname);
             chroot_run(ctx, &args, None, true)?;
 
             if home_existed_before && ctx.target_root.join("etc/skel").is_dir() {
                 // `useradd -m` skips /etc/skel when /home/<user> already existed (e.g. Refresh);
                 // seed missing skel configs cleanly without overwriting kept user files.
-                let home_inside = format!("/home/{}", user.username);
+                let home_inside = format!("/home/{uname}");
                 let home_dst = format!("{home_inside}/");
-                let owner = format!("{}:{}", user.username, user.username);
+                let owner = format!("{uname}:{uname}");
                 let _ = chroot_run(
                     ctx,
                     &["rsync", "-a", "--ignore-existing", "/etc/skel/", &home_dst],
                     None,
                     false,
                 );
-                let _ = chroot_run(ctx, &["chown", "-R", &owner, &home_inside], None, false);
+                let _ = chroot_run(
+                    ctx,
+                    &["chown", "-R", "--", &owner, &home_inside],
+                    None,
+                    false,
+                );
             }
         }
 
         if !user.password.is_empty() {
-            let line = format!("{}:{}\n", user.username, user.password);
+            if user.password.contains('\n') || user.password.contains('\r') {
+                bail!("Password may not contain newlines.");
+            }
+            let line = format!("{uname}:{}\n", user.password);
             chroot_run(ctx, &["chpasswd"], Some(&line), true)?;
         }
-    }
 
-    // Standard Arch desktop security model: user has sudo via wheel, root account is locked.
-    let _ = chroot_run(ctx, &["passwd", "-l", "root"], None, false);
+        // Standard Arch desktop security model: user has sudo via wheel, root account is locked.
+        let _ = chroot_run(ctx, &["passwd", "-l", "root"], None, false);
+    }
     write_target_file(
         ctx,
         "etc/sudoers.d/10-wheel",

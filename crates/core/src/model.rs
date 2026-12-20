@@ -65,7 +65,7 @@ impl RaidLevel {
 
     pub fn usable_size_mib(&self, member_sizes_mib: &[u64]) -> u64 {
         let count = member_sizes_mib.len();
-        if count < self.min_disks() {
+        if count < self.min_disks() || (*self == Self::Raid10 && !count.is_multiple_of(2)) {
             return 0;
         }
         let min_member = member_sizes_mib.iter().copied().min().unwrap_or(0);

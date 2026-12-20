@@ -715,10 +715,13 @@ impl PartitionPage {
             .model(&gtk4::StringList::new(&fs_opts))
             .sensitive(format_row.is_active())
             .build();
-        let cur_fs = fs_opts
-            .iter()
-            .position(|&f| f == slot.filesystem.as_str())
-            .unwrap_or(0) as u32;
+        let slot_fs_lower = slot.filesystem.to_lowercase();
+        let norm_fs = match slot_fs_lower.as_str() {
+            "vfat" | "fat" => "fat32",
+            "swap" => "linux-swap",
+            other => other,
+        };
+        let cur_fs = fs_opts.iter().position(|&f| f == norm_fs).unwrap_or(0) as u32;
         fs_combo.set_selected(cur_fs);
 
         let label_row = adw::EntryRow::builder()
@@ -1130,10 +1133,12 @@ impl PartitionPage {
                         && op.partition_path == slot.partition_path)
                 });
             } else {
-                st.request
-                    .storage
-                    .operations
-                    .retain(|op| op.partition_path != slot.partition_path);
+                // Keep previously queued Delete ops (on MBR, renumbering may reuse an earlier deleted number).
+                st.request.storage.operations.retain(|op| {
+                    !(op.disk_path == disk.path
+                        && op.partition_path == slot.partition_path
+                        && op.kind != PartitionOpKind::Delete)
+                });
                 st.request.storage.operations.push(PartitionOperation {
                     kind: PartitionOpKind::Delete,
                     disk_path: disk.path.clone(),

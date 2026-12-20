@@ -76,18 +76,16 @@ pub fn prepare_storage(
                 if !ctx.dry_run && !which_exists("mdadm") {
                     bail!("mdadm is required for Software RAID installations.");
                 }
-                let member_sizes_mib: Vec<u64> = plan
-                    .raid_disks
-                    .iter()
-                    .map(|d| probe_disk_size_mib(d, probe))
-                    .collect();
-                let usable_mib = plan.raid_level.usable_size_mib(&member_sizes_mib);
                 let efi_req = if target_uefi { efi_size_mib } else { 0 };
                 let boot_req = boot_size_mib.unwrap_or(0);
+                let per_member_sizes_mib: Vec<u64> = plan
+                    .raid_disks
+                    .iter()
+                    .map(|d| probe_disk_size_mib(d, probe).saturating_sub(efi_req + boot_req))
+                    .collect();
+                let usable_mib = plan.raid_level.usable_size_mib(&per_member_sizes_mib);
                 let sw_req = if want_swap_part { swap_part_mib } else { 0 };
-                let min_usable_req = efi_req
-                    + boot_req
-                    + sw_req
+                let min_usable_req = sw_req
                     + if want_sep_home {
                         sep_root_mib + 4096
                     } else {
@@ -374,8 +372,13 @@ pub fn prepare_storage(
                 }
                 if fs_actual.eq_ignore_ascii_case("btrfs") {
                     FilesystemType::Btrfs
-                } else {
+                } else if matches!(fs_actual.to_lowercase().as_str(), "ext4" | "ext3") {
                     FilesystemType::Ext4
+                } else {
+                    bail!(
+                        "Unsupported filesystem '{fs_actual}' on {} for Refresh mode (expected btrfs or ext4).",
+                        plan.refresh_root_partition
+                    );
                 }
             } else {
                 plan.filesystem
@@ -526,7 +529,7 @@ pub fn prepare_storage(
                 prepared.home_partition = hm.new_home_partition.clone();
             }
 
-            teardown_block_device(ctx, &plan.refresh_root_partition);
+            super::unmount_and_teardown_holders(ctx, &plan.refresh_root_partition);
             let has_sep_home = !prepared.home_partition.is_empty();
             if effective_fs == FilesystemType::Btrfs {
                 let top = Path::new("/tmp/parch-btrfs-refresh");
@@ -538,11 +541,8 @@ pub fn prepare_storage(
                     None,
                     true,
                 )?;
-                let mut subvols = configured_btrfs_subvolumes(cfg, plan.swap_mode);
-                if has_sep_home {
-                    subvols.retain(|(mp, _)| mp != "/home");
-                }
-                let mut to_delete: Vec<String> = subvols
+                let all_subvols = configured_btrfs_subvolumes(cfg, plan.swap_mode);
+                let mut to_delete: Vec<String> = all_subvols
                     .iter()
                     .filter(|(mp, _)| mp != "/home" || plan.refresh_home_migration.is_some())
                     .map(|(_, sub)| sub.clone())
@@ -557,6 +557,11 @@ pub fn prepare_storage(
                     // Safe to reclaim old @home on Btrfs only after rsync to the new /home partition succeeded.
                     to_delete.push("/@home".to_string());
                 }
+                let mut subvols = all_subvols;
+                if has_sep_home {
+                    subvols.retain(|(mp, _)| mp != "/home");
+                }
+                subvols.sort_by_key(|(_, s)| s.trim_matches('/').split('/').count());
                 let refresh_prep: Result<()> = (|| {
                     for sub_del in &to_delete {
                         delete_btrfs_subvolume_recursive(ctx, top, sub_del)?;
@@ -605,6 +610,25 @@ pub fn prepare_storage(
             }
         }
         PartitionMode::Manual => {
+            let Some(manual) = &plan.manual else {
+                bail!("Manual mode requires a root partition assignment.");
+            };
+            if manual.root_partition.is_empty() {
+                bail!("Manual mode requires a root partition assignment.");
+            }
+            // Validate all assigned target devices BEFORE executing any destructive operation.
+            for dev in [
+                manual.root_partition.as_str(),
+                manual.boot_partition.as_str(),
+                manual.efi_partition.as_str(),
+                manual.home_partition.as_str(),
+                manual.swap_partition.as_str(),
+            ] {
+                if !dev.is_empty() {
+                    ensure_manual_device_not_live(dev, probe)?;
+                }
+            }
+
             apply_partition_operations(&plan.operations, probe, ctx)?;
             let lvm_raid_formatted = apply_manual_raid_and_lvm_ops(
                 &plan.manual_raid_ops,
@@ -613,13 +637,6 @@ pub fn prepare_storage(
                 ctx,
                 &mut prepared,
             )?;
-            let Some(manual) = &plan.manual else {
-                bail!("Manual mode requires a root partition assignment.");
-            };
-            if manual.root_partition.is_empty() {
-                bail!("Manual mode requires a root partition assignment.");
-            }
-            ensure_manual_device_not_live(&manual.root_partition, probe)?;
 
             prepared.root_partition = manual.root_partition.clone();
             prepared.boot_partition = manual.boot_partition.clone();
@@ -703,8 +720,10 @@ pub fn prepare_storage(
                 && manual.format_boot
                 && !formatted.contains(&manual.boot_partition)
             {
-                teardown_block_device(ctx, &manual.boot_partition);
-                let _ = ctx.run("wipefs", &["-af", &manual.boot_partition], None, false);
+                super::unmount_and_teardown_holders(ctx, &manual.boot_partition);
+                if !ctx.dry_run {
+                    let _ = ctx.run("wipefs", &["-af", &manual.boot_partition], None, false);
+                }
                 ctx.run(
                     "mkfs.ext4",
                     &["-F", "-L", "ParchBoot", &manual.boot_partition],
@@ -717,8 +736,10 @@ pub fn prepare_storage(
                 && manual.format_efi
                 && !formatted.contains(&manual.efi_partition)
             {
-                teardown_block_device(ctx, &manual.efi_partition);
-                let _ = ctx.run("wipefs", &["-af", &manual.efi_partition], None, false);
+                super::unmount_and_teardown_holders(ctx, &manual.efi_partition);
+                if !ctx.dry_run {
+                    let _ = ctx.run("wipefs", &["-af", &manual.efi_partition], None, false);
+                }
                 ctx.run(
                     "mkfs.fat",
                     &["-F32", "-n", "EFI", &manual.efi_partition],
@@ -729,7 +750,7 @@ pub fn prepare_storage(
 
             let fmt_root = manual.format_root && !formatted.contains(&manual.root_partition);
             if fmt_root {
-                teardown_block_device(ctx, &manual.root_partition);
+                super::unmount_and_teardown_holders(ctx, &manual.root_partition);
                 if !ctx.dry_run {
                     let _ = ctx.run("wipefs", &["-af", &manual.root_partition], None, false);
                 }
@@ -756,7 +777,7 @@ pub fn prepare_storage(
                 && manual.format_home
                 && !formatted.contains(&manual.home_partition)
             {
-                teardown_block_device(ctx, &manual.home_partition);
+                super::unmount_and_teardown_holders(ctx, &manual.home_partition);
                 if !ctx.dry_run {
                     let _ = ctx.run("wipefs", &["-af", &manual.home_partition], None, false);
                 }
@@ -769,7 +790,7 @@ pub fn prepare_storage(
             }
 
             if !manual.swap_partition.is_empty() {
-                teardown_block_device(ctx, &manual.swap_partition);
+                super::unmount_and_teardown_holders(ctx, &manual.swap_partition);
                 let already_swap = !ctx.dry_run
                     && ctx
                         .run(

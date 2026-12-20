@@ -157,12 +157,15 @@ impl WelcomePage {
             let btn = gtk4::Button::builder().child(&row).build();
             btn.add_css_class("flat");
             let code = lang.code;
-            let pop_c = popover.clone();
+            let pop_weak = popover.downgrade();
             let cb_ref = imp.lang_callback.clone();
             btn.connect_clicked(move |_| {
-                pop_c.popdown();
+                if let Some(pop) = pop_weak.upgrade() {
+                    pop.popdown();
+                }
                 if let Some(cb) = cb_ref.borrow().as_ref() {
-                    cb(code);
+                    let cb_c = std::rc::Rc::clone(cb);
+                    glib::idle_add_local_once(move || cb_c(code));
                 }
             });
             list.append(&btn);

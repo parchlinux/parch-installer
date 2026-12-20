@@ -314,7 +314,7 @@ pub fn probe_refresh_home(root_partition: &str) -> RefreshHomeProbe {
         return res;
     }
 
-    let lsblk_fs = run_cmd_stdout("lsblk", &["-no", "FSTYPE", root_partition]);
+    let lsblk_fs = run_cmd_stdout("lsblk", &["-d", "-no", "FSTYPE", root_partition]);
     let fs_type = if !lsblk_fs.trim().is_empty() {
         lsblk_fs.trim().to_lowercase()
     } else {
@@ -323,7 +323,7 @@ pub fn probe_refresh_home(root_partition: &str) -> RefreshHomeProbe {
             .to_lowercase()
     };
     res.root_fs = fs_type.clone();
-    res.root_total_bytes = run_cmd_stdout("lsblk", &["-b", "-no", "SIZE", root_partition])
+    res.root_total_bytes = run_cmd_stdout("lsblk", &["-d", "-b", "-no", "SIZE", root_partition])
         .trim()
         .parse::<u64>()
         .unwrap_or(0);

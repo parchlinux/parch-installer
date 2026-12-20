@@ -276,7 +276,15 @@ pub(super) fn resize_filesystem(
     let fs_l = fs.to_lowercase();
     match fs_l.trim() {
         "ext4" | "ext3" | "ext2" => {
-            let _ = ctx.run("e2fsck", &["-fy", part_path], None, false);
+            if !ctx.dry_run {
+                let fsck = ctx.run("e2fsck", &["-fy", part_path], None, false)?;
+                if fsck.code >= 4 {
+                    bail!(
+                        "e2fsck reported uncorrected errors (exit code {}) on {part_path}; aborting resize.",
+                        fsck.code
+                    );
+                }
+            }
             if grow {
                 ctx.run("resize2fs", &[part_path], None, true)?;
             } else {
@@ -337,13 +345,16 @@ pub(super) fn resize_filesystem(
         "xfs" if !grow => {
             bail!("Shrinking XFS filesystems is not supported ({part_path}).");
         }
+        other if !grow => {
+            bail!("Shrinking '{other}' filesystem is not supported ({part_path}); refusing to truncate partition.");
+        }
         _ => {}
     }
     Ok(())
 }
 
 pub(super) fn ensure_unmounted_for_op(ctx: &MountContext, part_path: &str) {
-    teardown_block_device(ctx, part_path);
+    super::unmount_and_teardown_holders(ctx, part_path);
 }
 
 pub(super) fn ensure_gpt_backup_synced(ctx: &MountContext, disk_path: &str) {
@@ -380,6 +391,9 @@ pub fn apply_partition_operations(
 
     for op in operations {
         ensure_not_live_media(&op.disk_path, probe)?;
+        if !op.partition_path.is_empty() {
+            ensure_not_live_media(&op.partition_path, probe)?;
+        }
         if !op.disk_path.is_empty() && !touched_disks.contains(&op.disk_path) {
             touched_disks.push(op.disk_path.clone());
         }
@@ -428,7 +442,12 @@ pub fn apply_partition_operations(
                 } else {
                     op.start_mib
                 };
-                let target_size = op.new_size_mib;
+                let target_size = if op.new_size_mib > 0 {
+                    op.new_size_mib
+                } else {
+                    op.size_mib
+                };
+                let is_fat = matches!(op.filesystem.to_lowercase().trim(), "fat32" | "vfat");
                 let num_s = num.to_string();
 
                 // Shrink filesystem & end before moving start or when shrinking from the right.
@@ -441,6 +460,12 @@ pub fn apply_partition_operations(
                             target_size,
                             false,
                         )?;
+                    }
+                    if is_fat {
+                        // fatresize already adjusts the partition table entry itself.
+                        let _ = ctx.run("partprobe", &[&op.disk_path], None, false);
+                        let _ = ctx.run("udevadm", &["settle"], None, false);
+                        continue;
                     }
                     let shrink_end = format!("{}MiB", op.start_mib + target_size);
                     ctx.run(

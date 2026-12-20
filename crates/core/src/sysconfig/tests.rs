@@ -601,7 +601,7 @@ fn test_autologin_sddm_plasmalogin_lightdm_and_gdm() {
     configure_display_manager_autologin(&ctx_g, &user_on).expect("test operation failed");
     let gdm_on =
         fs::read_to_string(gdm_root.join("etc/gdm/custom.conf")).expect("test operation failed");
-    assert!(gdm_on.contains("AutomaticLoginEnable=True"));
+    assert!(gdm_on.contains("AutomaticLoginEnable=true"));
     assert!(gdm_on.contains("AutomaticLogin=alireza"));
     assert!(!gdm_on.contains("liveuser"));
     assert!(gdm_on.contains("WaylandEnable=true"));
@@ -610,7 +610,7 @@ fn test_autologin_sddm_plasmalogin_lightdm_and_gdm() {
     configure_display_manager_autologin(&ctx_g, &user_off).expect("test operation failed");
     let gdm_off =
         fs::read_to_string(gdm_root.join("etc/gdm/custom.conf")).expect("test operation failed");
-    assert!(gdm_off.contains("AutomaticLoginEnable=False"));
+    assert!(gdm_off.contains("AutomaticLoginEnable=false"));
     assert!(!gdm_off.contains("AutomaticLogin="));
     assert!(gdm_off.contains("WaylandEnable=true"));
 
@@ -676,5 +676,34 @@ fn test_windows_utc_registry_forces_utc_and_logs_reged_dry_run() {
     assert!(
         joined.contains("/dev/nvme0n1p3 /tmp/parch-win-rtc"),
         "expected mount of NTFS partition in log:\n{joined}"
+    );
+    let idx_reged = joined.find("reged -e").expect("reged log");
+    let idx_adj = joined
+        .find("Would write /etc/adjtime")
+        .expect("adjtime log");
+    assert!(
+        idx_reged < idx_adj,
+        "reged must run before writing /etc/adjtime:\n{joined}"
+    );
+}
+
+#[test]
+fn test_mkinitcpio_trailing_comment_and_keymap_ordering() {
+    let raw = "MODULES=(btrfs) # root fs\nHOOKS=(base udev autodetect block filesystems keyboard keymap fsck) # default\n";
+    let rendered = render_mkinitcpio_conf(raw, &["nvidia".into()], &["encrypt"], true);
+    assert!(
+        rendered.contains("MODULES=(btrfs nvidia) # root fs"),
+        "trailing comment corrupted in MODULES: {rendered}"
+    );
+    assert!(
+        rendered.contains(") # default"),
+        "trailing comment corrupted in HOOKS: {rendered}"
+    );
+    let kb_pos = rendered.find("keyboard").expect("keyboard hook");
+    let km_pos = rendered.find("keymap").expect("keymap hook");
+    let enc_pos = rendered.find("encrypt").expect("encrypt hook");
+    assert!(
+        kb_pos < enc_pos && km_pos < enc_pos,
+        "keyboard and keymap must precede encrypt: {rendered}"
     );
 }

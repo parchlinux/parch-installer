@@ -29,6 +29,15 @@ pub(crate) fn run_cmd_stdout(program: &str, args: &[&str]) -> String {
         .unwrap_or_default()
 }
 
+pub(crate) fn run_cmd_stdout_any_status(program: &str, args: &[&str]) -> String {
+    Command::new(program)
+        .args(args)
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default()
+}
+
 fn lspci_names_by_slot() -> BTreeMap<String, String> {
     let mut out = run_cmd_stdout("lspci", &["-Dmm"]);
     if out.is_empty() {

@@ -156,20 +156,24 @@ pub(super) fn render_mkinitcpio_conf(
         let trimmed = line.trim_start();
         if trimmed.starts_with("MODULES=(") && !nvidia_modules.is_empty() {
             seen_modules = true;
-            let mut existing: Vec<String> = trimmed["MODULES=(".len()..]
-                .trim_end_matches(')')
-                .split_whitespace()
-                .map(str::to_string)
-                .collect();
+            let body = &trimmed["MODULES=(".len()..];
+            let (inner, trailing) = match body.find(')') {
+                Some(idx) => (&body[..idx], &body[idx + 1..]),
+                None => (body, ""),
+            };
+            let mut existing: Vec<String> = inner.split_whitespace().map(str::to_string).collect();
             for m in nvidia_modules {
                 if !existing.contains(m) {
                     existing.push(m.clone());
                 }
             }
-            out.push(format!("MODULES=({})", existing.join(" ")));
-        } else if trimmed.starts_with("HOOKS=(") {
-            let mut existing: Vec<String> = line.trim_start()["HOOKS=(".len()..]
-                .trim_end_matches(')')
+            out.push(format!("MODULES=({}){trailing}", existing.join(" ")));
+        } else if let Some(body) = trimmed.strip_prefix("HOOKS=(") {
+            let (inner, trailing) = match body.find(')') {
+                Some(idx) => (&body[..idx], &body[idx + 1..]),
+                None => (body, ""),
+            };
+            let mut existing: Vec<String> = inner
                 .split_whitespace()
                 .filter(|h| *h != "memdisk" && !h.starts_with("archiso"))
                 .map(str::to_string)
@@ -240,7 +244,7 @@ pub(super) fn render_mkinitcpio_conf(
                     existing.insert(enc_idx, ply);
                 }
             }
-            // Ensure `keyboard` precedes `encrypt` so passphrase entry works in early userspace
+            // Ensure `keyboard` and `keymap` precede `encrypt` so non-US passphrases work in early userspace
             if let (Some(enc_idx), Some(kb_idx)) = (
                 existing.iter().position(|x| x == "encrypt"),
                 existing.iter().position(|x| x == "keyboard"),
@@ -250,7 +254,16 @@ pub(super) fn render_mkinitcpio_conf(
                     existing.insert(enc_idx, kb);
                 }
             }
-            out.push(format!("HOOKS=({})", existing.join(" ")));
+            if let (Some(enc_idx), Some(km_idx)) = (
+                existing.iter().position(|x| x == "encrypt"),
+                existing.iter().position(|x| x == "keymap"),
+            ) {
+                if km_idx > enc_idx {
+                    let km = existing.remove(km_idx);
+                    existing.insert(enc_idx, km);
+                }
+            }
+            out.push(format!("HOOKS=({}){trailing}", existing.join(" ")));
         } else {
             out.push(line.to_string());
         }
@@ -724,11 +737,7 @@ fn detect_other_btrfs_linux_os(
             let mounted = Command::new("mount")
                 .args(["-o", "ro,subvol=@", &part.path, &mnt_s])
                 .output()
-                .is_ok_and(|o| o.status.success())
-                || Command::new("mount")
-                    .args(["-o", "subvol=@", &part.path, &mnt_s])
-                    .output()
-                    .is_ok_and(|o| o.status.success());
+                .is_ok_and(|o| o.status.success());
             let found = if mounted {
                 let has_os_release = mnt_dir.join("etc/os-release").is_file()
                     || mnt_dir.join("usr/lib/os-release").is_file();
@@ -1475,9 +1484,19 @@ fn sync_secondary_efi_partitions(
         match ctx.run("mount", &[sec_part, &tmp_s], None, false) {
             Ok(out) if out.code == 0 => {
                 let dst_arg = format!("{}/", tmp_mnt.display());
+                // FAT32 does not support POSIX perms/owners/groups; avoid rsync exit 23 skipping fallback EFI copy.
                 match ctx.run(
                     "rsync",
-                    &["-a", "--delete", &src_arg, &dst_arg],
+                    &[
+                        "-rt",
+                        "--delete",
+                        "--no-perms",
+                        "--no-owner",
+                        "--no-group",
+                        "--modify-window=1",
+                        &src_arg,
+                        &dst_arg,
+                    ],
                     None,
                     false,
                 ) {

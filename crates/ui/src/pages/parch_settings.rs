@@ -181,6 +181,15 @@ impl ParchSettingsPage {
                 RtcMode::Localtime => imp.rtc_local_btn.set_active(true),
                 RtcMode::Utc => imp.rtc_utc_btn.set_active(true),
             }
+            if !st.probe.windows_detected {
+                st.request.parch.windows_utc_registry = false;
+            }
+            if st.request.parch.windows_utc_registry {
+                st.request.parch.rtc_mode = RtcMode::Utc;
+                imp.rtc_utc_btn.set_active(true);
+            }
+            imp.win_utc_row
+                .set_active(st.request.parch.windows_utc_registry);
             imp.rtc_auto_row
                 .set_activatable_widget(Some(&*imp.rtc_auto_btn));
             imp.rtc_local_row
@@ -279,7 +288,14 @@ impl ParchSettingsPage {
                 if obj_c.imp().syncing_ui.get() || !b.is_active() {
                     return;
                 }
-                st_c.borrow_mut().request.parch.rtc_mode = mode;
+                let mut st = st_c.borrow_mut();
+                st.request.parch.rtc_mode = mode;
+                if mode != RtcMode::Utc && st.request.parch.windows_utc_registry {
+                    st.request.parch.windows_utc_registry = false;
+                    obj_c.imp().syncing_ui.set(true);
+                    obj_c.imp().win_utc_row.set_active(false);
+                    obj_c.imp().syncing_ui.set(false);
+                }
             });
         }
 
@@ -295,6 +311,9 @@ impl ParchSettingsPage {
                 st.request.parch.windows_utc_registry = act;
                 if act {
                     st.request.parch.rtc_mode = RtcMode::Utc;
+                    obj_c.imp().syncing_ui.set(true);
+                    obj_c.imp().rtc_utc_btn.set_active(true);
+                    obj_c.imp().syncing_ui.set(false);
                 }
             });
         }
@@ -576,6 +595,11 @@ impl ParchSettingsPage {
         imp.win_utc_row
             .set_title(&crate::tr("settings-win-utc-title"));
         imp.win_utc_row.set_sensitive(windows_detected);
+        if !windows_detected && imp.win_utc_row.is_active() {
+            imp.syncing_ui.set(true);
+            imp.win_utc_row.set_active(false);
+            imp.syncing_ui.set(false);
+        }
         imp.win_utc_row.set_subtitle(&if windows_detected {
             crate::tr("settings-win-utc-sub")
         } else {
