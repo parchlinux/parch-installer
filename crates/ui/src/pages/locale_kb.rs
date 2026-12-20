@@ -29,7 +29,7 @@ mod locale_imp {
     use super::*;
 
     #[derive(Default, gtk4::CompositeTemplate)]
-    #[template(resource = "/org/parchlinux/Installer/ui/locale_page.ui")]
+    #[template(resource = "/com/parchlinux/installer/ui/locale_page.ui")]
     pub struct LocalePage {
         #[template_child]
         pub title_label: TemplateChild<gtk4::Label>,
@@ -143,7 +143,7 @@ impl LocalePage {
                                     .to_string()
                             })
                     });
-                row.set_subtitle(&format!("{tz} — {out}"));
+                row.set_subtitle(&format!("{tz}: {out}"));
             }
         };
         update_clock(&initial_tz);
@@ -223,7 +223,7 @@ mod kb_imp {
     use super::*;
 
     #[derive(Default, gtk4::CompositeTemplate)]
-    #[template(resource = "/org/parchlinux/Installer/ui/keyboard_page.ui")]
+    #[template(resource = "/com/parchlinux/installer/ui/keyboard_page.ui")]
     pub struct KeyboardPage {
         #[template_child]
         pub title_label: TemplateChild<gtk4::Label>,

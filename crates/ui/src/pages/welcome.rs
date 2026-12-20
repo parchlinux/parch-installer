@@ -14,7 +14,7 @@ mod imp {
     use std::cell::RefCell;
 
     #[derive(Default, gtk4::CompositeTemplate)]
-    #[template(resource = "/org/parchlinux/Installer/ui/welcome_page.ui")]
+    #[template(resource = "/com/parchlinux/installer/ui/welcome_page.ui")]
     pub struct WelcomePage {
         #[template_child]
         pub logo_image: TemplateChild<gtk4::Image>,
@@ -143,7 +143,7 @@ impl WelcomePage {
             }
         }
         if let Ok(bytes) = gio::resources_lookup_data(
-            "/org/parchlinux/Installer/assets/parch-logo.svg",
+            "/com/parchlinux/installer/assets/parch-logo.svg",
             gio::ResourceLookupFlags::NONE,
         ) {
             if let Ok(tex) = gtk4::gdk::Texture::from_bytes(&bytes) {

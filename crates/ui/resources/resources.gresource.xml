@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <gresources>
-  <gresource prefix="/org/parchlinux/Installer">
+  <gresource prefix="/com/parchlinux/installer">
     <file preprocess="xml-stripblanks">ui/window.ui</file>
     <file preprocess="xml-stripblanks">ui/welcome_page.ui</file>
     <file preprocess="xml-stripblanks">ui/locale_page.ui</file>

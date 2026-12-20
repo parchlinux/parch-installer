@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use toml::Value;
 
-pub const APP_ID: &str = "org.parchlinux.Installer";
+pub const APP_ID: &str = "com.parchlinux.installer";
 pub const GRESOURCE_BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/resources.gresource"));
 
 pub fn register_resources() -> Result<(), glib::Error> {

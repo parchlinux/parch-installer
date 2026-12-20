@@ -7,7 +7,7 @@
 name = "Parch Linux"
 edition = ""
 version = "rolling"
-logo_icon = "org.parchlinux.Installer"
+logo_icon = "com.parchlinux.installer"
 logo_path = ""
 window_title = "{distro_label} Installer"
 welcome_title = "Welcome to {distro_label} installation"
@@ -23,7 +23,7 @@ live_user = "liveuser"
 [[branding.slides]]
 title = "Welcome to Parch Linux"
 body = ""
-icon_name = "org.parchlinux.Installer"
+icon_name = "com.parchlinux.installer"
 badge = "PARCH LINUX"
 
 [[branding.slides]]
@@ -34,7 +34,7 @@ badge = "PRIVACY"
 
 [[branding.slides]]
 title = "Owned by You, Built for All"
-body = "Community crafted from Arch's roots, Parch empowers every user to claim their system without corporate chains."
+body = "Built on Arch Linux. No telemetry, no hidden tracking, and full control over what runs on your system."
 icon_name = "system-users-symbolic"
 badge = "COMMUNITY"
 
@@ -51,10 +51,10 @@ icon_name = "view-refresh-symbolic"
 badge = "UPSTREAM"
 
 [[branding.slides]]
-title = "Install and Ignite"
-body = "Skip the scripts — Parch installer lights the fuse, launching you into Arch's fire with simplicity and speed."
+title = "Install Parch Linux"
+body = "Choose your disk, set up your account, and install directly from the live image or online repositories."
 icon_name = "system-run-symbolic"
-badge = "FAST INSTALL"
+badge = "INSTALLER"
 
 [[branding.slides]]
 title = "Born from Rebellion, Raised by Code"
@@ -64,7 +64,7 @@ badge = "OPEN SOURCE"
 
 [[branding.slides]]
 title = "Freedom's Quiet Call"
-body = "Without fanfare, Parch hands you Arch's tools — customize, control, create in a space that's truly yours."
+body = "Parch gives you Arch's tools directly so you can customize, configure, and maintain your system your way."
 icon_name = "preferences-system-symbolic"
 badge = "FREEDOM"
 

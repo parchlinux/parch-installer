@@ -63,9 +63,9 @@ package() {
   install -Dm755 target/release/parch-worker "$pkgdir/usr/bin/parch-worker"
 
   install -Dm644 crates/core/data/defaults.toml "$pkgdir/usr/share/parch-installer/defaults.toml"
-  install -Dm644 data/org.parchlinux.Installer.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/org.parchlinux.Installer.svg"
-  install -Dm644 data/org.parchlinux.Installer.desktop "$pkgdir/usr/share/applications/org.parchlinux.Installer.desktop"
-  install -Dm644 data/org.parchlinux.Installer.policy "$pkgdir/usr/share/polkit-1/actions/org.parchlinux.Installer.policy"
+  install -Dm644 data/com.parchlinux.installer.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/com.parchlinux.installer.svg"
+  install -Dm644 data/com.parchlinux.installer.desktop "$pkgdir/usr/share/applications/com.parchlinux.installer.desktop"
+  install -Dm644 data/com.parchlinux.installer.policy "$pkgdir/usr/share/polkit-1/actions/com.parchlinux.installer.policy"
 
   install -d "$pkgdir/etc/parch-installer/conf.d" "$pkgdir/etc/parch-installer/plugins"
   cat <<'EOF' > "$pkgdir/etc/parch-installer/config.toml"

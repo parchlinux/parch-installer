@@ -38,7 +38,7 @@ mod imp {
     use super::*;
 
     #[derive(Default, gtk4::CompositeTemplate)]
-    #[template(resource = "/org/parchlinux/Installer/ui/window.ui")]
+    #[template(resource = "/com/parchlinux/installer/ui/window.ui")]
     pub struct InstallerWindow {
         #[template_child]
         pub toast_overlay: TemplateChild<adw::ToastOverlay>,
@@ -153,7 +153,7 @@ impl InstallerWindow {
         imp.back_btn.set_label(&crate::tr("button-back"));
 
         if let Ok(bytes) = gio::resources_lookup_data(
-            "/org/parchlinux/Installer/assets/parch-logo.svg",
+            "/com/parchlinux/installer/assets/parch-logo.svg",
             gio::ResourceLookupFlags::NONE,
         ) {
             if let Ok(tex) = gtk4::gdk::Texture::from_bytes(&bytes) {
@@ -180,7 +180,7 @@ impl InstallerWindow {
 
     fn load_css(&self) {
         let provider = gtk4::CssProvider::new();
-        provider.load_from_resource("/org/parchlinux/Installer/style.css");
+        provider.load_from_resource("/com/parchlinux/installer/style.css");
         if let Some(display) = gtk4::gdk::Display::default() {
             gtk4::style_context_add_provider_for_display(
                 &display,

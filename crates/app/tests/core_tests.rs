@@ -400,7 +400,7 @@ fn test_gui_templates_and_dry_run_ipc() {
 
     let _ = register_resources();
     let app = adw::Application::builder()
-        .application_id("org.parchlinux.InstallerTest")
+        .application_id("com.parchlinux.installerTest")
         .build();
     let observed_title: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
     let obs_c = Rc::clone(&observed_title);

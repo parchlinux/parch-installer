@@ -217,7 +217,7 @@ pub fn resolve_distro_branding(cfg: &Value) -> DistroBranding {
         edition: edition.clone(),
         version: version.clone(),
         distro_label: distro_label.clone(),
-        logo_icon: get_str(cfg, "distro", "logo_icon", "org.parchlinux.Installer").to_string(),
+        logo_icon: get_str(cfg, "distro", "logo_icon", "com.parchlinux.installer").to_string(),
         logo_path: get_str(cfg, "distro", "logo_path", "").to_string(),
         window_title: format_distro_template(
             get_str(cfg, "distro", "window_title", "{distro_label} Installer"),

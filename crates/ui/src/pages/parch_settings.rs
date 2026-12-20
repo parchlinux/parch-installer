@@ -13,7 +13,7 @@ mod imp {
     use super::*;
 
     #[derive(Default, gtk4::CompositeTemplate)]
-    #[template(resource = "/org/parchlinux/Installer/ui/parch_settings_page.ui")]
+    #[template(resource = "/com/parchlinux/installer/ui/parch_settings_page.ui")]
     pub struct ParchSettingsPage {
         #[template_child]
         pub title_label: TemplateChild<gtk4::Label>,

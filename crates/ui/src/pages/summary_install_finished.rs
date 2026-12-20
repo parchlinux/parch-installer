@@ -17,7 +17,7 @@ mod sum_imp {
     use super::*;
 
     #[derive(Default, gtk4::CompositeTemplate)]
-    #[template(resource = "/org/parchlinux/Installer/ui/summary_page.ui")]
+    #[template(resource = "/com/parchlinux/installer/ui/summary_page.ui")]
     pub struct SummaryPage {
         #[template_child]
         pub title_label: TemplateChild<gtk4::Label>,
@@ -380,7 +380,7 @@ mod inst_imp {
     use super::*;
 
     #[derive(Default, gtk4::CompositeTemplate)]
-    #[template(resource = "/org/parchlinux/Installer/ui/install_page.ui")]
+    #[template(resource = "/com/parchlinux/installer/ui/install_page.ui")]
     pub struct InstallPage {
         #[template_child]
         pub title_label: TemplateChild<gtk4::Label>,
@@ -727,7 +727,7 @@ mod fin_imp {
     use super::*;
 
     #[derive(Default, gtk4::CompositeTemplate)]
-    #[template(resource = "/org/parchlinux/Installer/ui/finished_page.ui")]
+    #[template(resource = "/com/parchlinux/installer/ui/finished_page.ui")]
     pub struct FinishedPage {
         #[template_child]
         pub status_page: TemplateChild<adw::StatusPage>,
