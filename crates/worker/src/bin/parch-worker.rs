@@ -13,7 +13,7 @@ use parch_installer_core::engine::execute_install;
 use parch_installer_core::model::{InstallRequest, WorkerCommand, WorkerEvent};
 use parch_installer_core::probe::{probe_refresh_home, probe_system, scan_migration_candidates};
 
-const LOCK_PATH: &str = "/run/parch-installer.lock";
+const LOCK_PATH: &str = "/var/lock/parch-installer.lock";
 const SESSION_LOG_PATH: &str = "/tmp/parch-installer.log";
 
 fn acquire_process_lock() -> Option<nix::fcntl::Flock<fs::File>> {
@@ -233,8 +233,9 @@ fn main() -> Result<()> {
                             emit_event(
                                 &WorkerEvent::Failed {
                                     title: "Installer Already Running".to_string(),
-                                    details: "Another installation process holds /run/parch-installer.lock."
-                                        .to_string(),
+                                    details: format!(
+                                        "Another installation process holds {LOCK_PATH}."
+                                    ),
                                 },
                                 &log_handle,
                             );

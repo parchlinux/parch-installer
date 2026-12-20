@@ -103,7 +103,7 @@ parch-installer/
 
 2. **Privileged worker (`parch-worker`):**
    - Invoked via Polkit when elevated privileges are required.
-   - Prevents concurrent installs with a non-blocking exclusive lock at `/run/parch-installer.lock`.
+   - Prevents concurrent installs with a non-blocking exclusive lock at `/var/lock/parch-installer.lock`.
    - Writes session logs to `/tmp/parch-installer.log`.
    - Supports standalone CLI modes:
      - `--probe` — prints full system probe JSON
