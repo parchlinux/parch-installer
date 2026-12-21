@@ -48,10 +48,18 @@ pub fn configure_mkinitcpio_and_bootloader(
     if !prepared.luks_backing_partition.is_empty() {
         let luks_uuid = blkid_uuid(&prepared.luks_backing_partition, ctx.dry_run);
         if !luks_uuid.is_empty() {
-            cmdline.push(format!(
-                "cryptdevice=UUID={luks_uuid}:{}",
-                prepared.luks_mapper_name
-            ));
+            if prepared.luks_use_tpm2 {
+                cmdline.push(format!(
+                    "rd.luks.name={luks_uuid}={}",
+                    prepared.luks_mapper_name
+                ));
+                cmdline.push(format!("rd.luks.options={luks_uuid}=tpm2-device=auto"));
+            } else {
+                cmdline.push(format!(
+                    "cryptdevice=UUID={luks_uuid}:{}",
+                    prepared.luks_mapper_name
+                ));
+            }
         }
     }
     if !prepared.resume_uuid.is_empty() {

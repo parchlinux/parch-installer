@@ -174,6 +174,7 @@ fn luks2_format_and_open_dry_run_logs_safe_commands_and_tracks_teardown() {
         "/dev/vda2".to_string(),
         "vgparch",
         "dry-run-secret",
+        false,
     )
     .expect("luks2 dry-run");
     assert_eq!(mapper, "/dev/mapper/parch_crypt");
@@ -191,6 +192,38 @@ fn luks2_format_and_open_dry_run_logs_safe_commands_and_tracks_teardown() {
         ]
     );
     assert!(!lines.join("\n").contains("dry-run-secret"));
+}
+
+#[test]
+fn luks2_tpm2_dry_run_enrolls_tpm2_and_recovery_key() {
+    let logs = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let logs_c = std::sync::Arc::clone(&logs);
+    let mut ctx = super::MountContext::new(
+        std::path::PathBuf::from("/mnt/test-luks-tpm2"),
+        true,
+        move |line| {
+            if let Ok(mut g) = logs_c.lock() {
+                g.push(line.to_string());
+            }
+        },
+    );
+    let mut prepared = super::PreparedTarget::default();
+    let mapper = super::luks2::format_and_open(
+        &mut ctx,
+        &mut prepared,
+        "/dev/vda2".to_string(),
+        "vgparch",
+        "",
+        true,
+    )
+    .expect("luks2 tpm2 dry-run");
+    assert_eq!(mapper, "/dev/mapper/parch_crypt");
+    assert!(prepared.luks_use_tpm2);
+    ctx.cleanup();
+    let joined = logs.lock().map(|g| g.join("\n")).unwrap_or_default();
+    assert!(joined.contains("systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=0+7"));
+    assert!(joined.contains("--recovery-key"));
+    assert!(joined.contains("luksRemoveKey"));
 }
 
 #[test]

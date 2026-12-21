@@ -64,7 +64,15 @@ mod imp {
         #[template_child]
         pub encrypt_row: TemplateChild<adw::SwitchRow>,
         #[template_child]
+        pub luks_tpm2_row: TemplateChild<adw::SwitchRow>,
+        #[template_child]
         pub luks_pass_row: TemplateChild<adw::PasswordEntryRow>,
+        #[template_child]
+        pub luks_entropy_box: TemplateChild<gtk4::Box>,
+        #[template_child]
+        pub luks_entropy_bar: TemplateChild<gtk4::LevelBar>,
+        #[template_child]
+        pub luks_entropy_label: TemplateChild<gtk4::Label>,
         #[template_child]
         pub erase_lvm_row: TemplateChild<adw::SwitchRow>,
         #[template_child]
@@ -225,6 +233,44 @@ glib::wrapper! {
     pub struct PartitionPage(ObjectSubclass<imp::PartitionPage>)
         @extends adw::Bin, gtk4::Widget,
         @implements gtk4::Accessible, gtk4::Buildable, gtk4::ConstraintTarget;
+}
+
+pub(super) fn password_entropy_bits(pw: &str) -> (f64, u8, &'static str) {
+    let char_count = pw.chars().count();
+    if char_count == 0 {
+        return (0.0, 0, "users-pw-empty");
+    }
+    let mut pool: u32 = 0;
+    if pw.chars().any(|c| c.is_ascii_lowercase()) {
+        pool += 26;
+    }
+    if pw.chars().any(|c| c.is_ascii_uppercase()) {
+        pool += 26;
+    }
+    if pw.chars().any(|c| c.is_ascii_digit()) {
+        pool += 10;
+    }
+    if pw.chars().any(|c| c.is_ascii_punctuation() || c == ' ') {
+        pool += 33;
+    }
+    if !pw.is_ascii() {
+        pool += 128;
+    }
+    let bits = if pool > 0 {
+        char_count as f64 * (pool as f64).log2()
+    } else {
+        0.0
+    };
+    let (level, key) = if bits < 36.0 {
+        (1, "users-pw-weak")
+    } else if bits < 60.0 {
+        (2, "users-pw-fair")
+    } else if bits < 80.0 {
+        (3, "users-pw-good")
+    } else {
+        (4, "users-pw-strong")
+    };
+    (bits, level, key)
 }
 
 impl PartitionPage {
@@ -463,15 +509,37 @@ impl PartitionPage {
                 if obj_c.imp().syncing_ui.get() || obj_c.imp().syncing_raid_controls.get() {
                     return;
                 }
-                obj_c.imp().luks_pass_row.set_visible(r.is_active());
+                let active = r.is_active();
+                let tpm2_active = obj_c.imp().luks_tpm2_row.is_active();
+                obj_c.imp().luks_tpm2_row.set_visible(active);
+                let show_pass = active && !tpm2_active;
+                obj_c.imp().luks_pass_row.set_visible(show_pass);
+                obj_c.imp().luks_entropy_box.set_visible(show_pass);
+                obj_c.update_luks_entropy();
                 obj_c.sync_targets(&st_c);
             });
         }
         {
             let obj_c = obj.clone();
             let st_c = Rc::clone(&state);
-            imp.luks_pass_row
-                .connect_changed(move |_| obj_c.sync_targets(&st_c));
+            imp.luks_tpm2_row.connect_active_notify(move |r| {
+                if obj_c.imp().syncing_ui.get() || obj_c.imp().syncing_raid_controls.get() {
+                    return;
+                }
+                let show_pass = obj_c.imp().encrypt_row.is_active() && !r.is_active();
+                obj_c.imp().luks_pass_row.set_visible(show_pass);
+                obj_c.imp().luks_entropy_box.set_visible(show_pass);
+                obj_c.update_luks_entropy();
+                obj_c.sync_targets(&st_c);
+            });
+        }
+        {
+            let obj_c = obj.clone();
+            let st_c = Rc::clone(&state);
+            imp.luks_pass_row.connect_changed(move |_| {
+                obj_c.update_luks_entropy();
+                obj_c.sync_targets(&st_c);
+            });
         }
 
         imp.erase_raid_backend_row
@@ -689,6 +757,30 @@ impl PartitionPage {
     }
     pub fn focus_target(&self) -> gtk4::Widget {
         self.imp().title_label.clone().upcast()
+    }
+
+    pub(super) fn update_luks_entropy(&self) {
+        let imp = self.imp();
+        let pw = imp.luks_pass_row.text();
+        let (bits, level, lbl_key) = password_entropy_bits(&pw);
+        imp.luks_entropy_bar.set_value(level as f64);
+        imp.luks_entropy_bar.remove_css_class("pw-level-weak");
+        imp.luks_entropy_bar.remove_css_class("pw-level-fair");
+        imp.luks_entropy_bar.remove_css_class("pw-level-good");
+        imp.luks_entropy_bar.remove_css_class("pw-level-strong");
+        match level {
+            1 => imp.luks_entropy_bar.add_css_class("pw-level-weak"),
+            2 => imp.luks_entropy_bar.add_css_class("pw-level-fair"),
+            3 => imp.luks_entropy_bar.add_css_class("pw-level-good"),
+            4 => imp.luks_entropy_bar.add_css_class("pw-level-strong"),
+            _ => {}
+        }
+        let strength = crate::tr(lbl_key);
+        let bits_str = format!("{}", bits.round() as u32);
+        imp.luks_entropy_label.set_text(&crate::tr_args(
+            "part-luks-entropy",
+            &[("bits", &bits_str), ("level", &strength)],
+        ));
     }
 
     fn refresh_mode_visibility(&self, st: &crate::InstallerState) {

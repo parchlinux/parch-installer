@@ -39,6 +39,7 @@ optdepends=(
   'refind: rEFInd EFI boot manager installation support'
   'ntfs-3g: NTFS resize probe and shrink support for Dual-Boot'
   'chntpw: experimental Windows UTC registry tweak (reged) for dual-boot clock sync'
+  'tpm2-tss: TPM2 automatic LUKS2 disk unlock via systemd-cryptenroll'
   'fatresize: FAT32 EFI partition resizing support'
 )
 backup=('etc/parch-installer/config.toml')

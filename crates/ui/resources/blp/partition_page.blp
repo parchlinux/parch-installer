@@ -99,9 +99,38 @@ template $ParchPartitionPage : Adw.Bin {
             subtitle: "Protect your data with full-disk encryption.";
           }
 
+          Adw.SwitchRow luks_tpm2_row {
+            title: "Unlock Automatically with TPM2 (Experimental)";
+            subtitle: "Uses systemd-cryptenroll (PCR 0+7) instead of requiring a boot passphrase.";
+            visible: false;
+          }
+
           Adw.PasswordEntryRow luks_pass_row {
             title: "Encryption Passphrase";
             visible: false;
+          }
+
+          Box luks_entropy_box {
+            orientation: vertical;
+            spacing: 4;
+            margin-top: 2;
+            margin-bottom: 6;
+            margin-start: 12;
+            margin-end: 12;
+            visible: false;
+
+            LevelBar luks_entropy_bar {
+              min-value: 0;
+              max-value: 4;
+              value: 0;
+              hexpand: true;
+            }
+
+            Label luks_entropy_label {
+              label: "Entropy: 0 bits";
+              xalign: 0;
+              styles ["caption", "dim-label"]
+            }
           }
 
           Adw.SwitchRow erase_lvm_row {

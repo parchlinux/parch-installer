@@ -431,6 +431,7 @@ impl RaidBackendOps for Backend {
                 root_dev,
                 &plan.erase_vg_name,
                 &plan.luks_passphrase,
+                plan.luks_use_tpm2,
             )?;
             root_dev = crypt_dev;
         }

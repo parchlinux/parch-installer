@@ -413,6 +413,12 @@ impl PartitionPage {
         imp.fs_row.set_sensitive(!native_active);
         imp.swap_row.set_sensitive(!native_active);
         imp.encrypt_row.set_sensitive(!native_active);
+        imp.luks_tpm2_row.set_sensitive(!native_active);
+        if native_active {
+            imp.luks_tpm2_row.set_visible(false);
+            imp.luks_pass_row.set_visible(false);
+            imp.luks_entropy_box.set_visible(false);
+        }
         imp.erase_lvm_row.set_sensitive(!native_active);
         imp.erase_home_row.set_sensitive(!native_active);
         imp.disk_row.set_sensitive(!show_rows);

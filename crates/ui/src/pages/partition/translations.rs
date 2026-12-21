@@ -31,7 +31,12 @@ impl PartitionPage {
             .set_subtitle(&crate::tr("part-erase-root-sub"));
         imp.encrypt_row.set_title(&crate::tr("part-encrypt-title"));
         imp.encrypt_row.set_subtitle(&crate::tr("part-encrypt-sub"));
+        imp.luks_tpm2_row
+            .set_title(&crate::tr("part-luks-tpm2-title"));
+        imp.luks_tpm2_row
+            .set_subtitle(&crate::tr("part-luks-tpm2-sub"));
         imp.luks_pass_row.set_title(&crate::tr("part-luks-pass"));
+        self.update_luks_entropy();
         imp.erase_lvm_row.set_title(&crate::tr("part-lvm-title"));
         imp.erase_lvm_row.set_subtitle(&crate::tr("part-lvm-sub"));
         imp.erase_vg_name_row.set_title(&crate::tr("part-vg-name"));

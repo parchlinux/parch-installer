@@ -140,7 +140,11 @@ impl SummaryPage {
                     extras.push_str(&tr_args("summary-extra-sep-home", &[("gib", &gib)]));
                 }
                 if sp.encrypt {
-                    extras.push_str(&tr("summary-extra-luks"));
+                    if sp.luks_use_tpm2 {
+                        extras.push_str(&tr("summary-extra-luks-tpm2"));
+                    } else {
+                        extras.push_str(&tr("summary-extra-luks"));
+                    }
                 }
                 let use_raid = sp.raid_enabled
                     && sp.raid_level != parch_installer_core::model::RaidLevel::None;

@@ -312,6 +312,8 @@ pub struct StoragePlan {
     #[serde(default)]
     pub encrypt: bool,
     #[serde(default)]
+    pub luks_use_tpm2: bool,
+    #[serde(default)]
     pub luks_passphrase: String,
     #[serde(default)]
     pub refresh_root_partition: String,
@@ -367,6 +369,7 @@ impl Default for StoragePlan {
             raid_disks: Vec::new(),
             raid_array_name: default_raid_name(),
             encrypt: false,
+            luks_use_tpm2: false,
             luks_passphrase: String::new(),
             refresh_root_partition: String::new(),
             refresh_efi_partition: String::new(),

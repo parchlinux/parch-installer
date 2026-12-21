@@ -23,7 +23,12 @@ pub(super) fn configure_mkinitcpio(
         extra_hooks.push("mdadm_udev");
     }
     if !prepared.luks_mapper_name.is_empty() {
-        extra_hooks.push("encrypt");
+        if prepared.luks_use_tpm2 {
+            extra_hooks.push("systemd");
+            extra_hooks.push("sd-encrypt");
+        } else {
+            extra_hooks.push("encrypt");
+        }
     }
     if !prepared.lvm_vg_name.is_empty() {
         extra_hooks.push("lvm2");
@@ -184,9 +189,19 @@ pub(in crate::sysconfig) fn render_mkinitcpio_conf_with_btrfs(
                 existing.insert(insert_pos, "plymouth".to_string());
             }
             for h in extra_hooks {
+                if *h == "sd-encrypt" {
+                    existing.retain(|x| x != "udev" && x != "encrypt" && x != "keymap");
+                }
                 if !existing.iter().any(|x| x.as_str() == *h) {
-                    if let Some(idx) = existing.iter().position(|x| x == "filesystems") {
-                        let pos = if matches!(*h, "mdadm_udev" | "encrypt" | "lvm2") {
+                    if *h == "systemd" {
+                        if let Some(pos) = existing.iter().position(|x| x == "base") {
+                            existing.insert(pos + 1, (*h).to_string());
+                        } else {
+                            existing.insert(0, (*h).to_string());
+                        }
+                    } else if let Some(idx) = existing.iter().position(|x| x == "filesystems") {
+                        let pos = if matches!(*h, "mdadm_udev" | "encrypt" | "sd-encrypt" | "lvm2")
+                        {
                             idx
                         } else {
                             idx + 1

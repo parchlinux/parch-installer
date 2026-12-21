@@ -709,6 +709,25 @@ fn test_mkinitcpio_trailing_comment_and_keymap_ordering() {
 }
 
 #[test]
+fn test_mkinitcpio_tpm2_switches_to_systemd_sd_encrypt() {
+    let raw = "HOOKS=(base udev autodetect block filesystems keyboard keymap fsck)\n";
+    let rendered = render_mkinitcpio_conf(raw, &[], &["systemd", "sd-encrypt"], false);
+    assert!(rendered.contains("systemd"), "missing systemd: {rendered}");
+    assert!(
+        rendered.contains("sd-encrypt"),
+        "missing sd-encrypt: {rendered}"
+    );
+    assert!(
+        !rendered.contains(" udev "),
+        "udev should be replaced by systemd: {rendered}"
+    );
+    assert!(
+        !rendered.contains(" keymap "),
+        "keymap should be removed for sd-encrypt: {rendered}"
+    );
+}
+
+#[test]
 fn test_raid_backend_contract_defaults_and_serde() {
     assert_eq!(
         crate::model::RaidBackend::default(),

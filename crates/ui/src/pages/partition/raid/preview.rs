@@ -27,6 +27,12 @@ impl PartitionPage {
         will_need_lvm: bool,
         el_disks: &[DiskInfo],
     ) -> String {
+        let efi_mib = if is_uefi {
+            get_u64(&st.cfg, "partition", "efi_size_mib", 512)
+        } else {
+            0
+        };
+        let boot_mib = if show_boot_notice { 1024 } else { 0 };
         let member_mib: Vec<u64> = st
             .request
             .storage
@@ -36,12 +42,11 @@ impl PartitionPage {
                 el_disks
                     .iter()
                     .find(|d| &d.path == p)
-                    .map(|d| d.size_bytes / (1024 * 1024))
+                    .map(|d| (d.size_bytes / (1024 * 1024)).saturating_sub(efi_mib + boot_mib))
             })
             .collect();
         let usable_mib = st.request.storage.raid_level.usable_size_mib(&member_mib);
         let efi_txt = if is_uefi {
-            let efi_mib = get_u64(&st.cfg, "partition", "efi_size_mib", 512);
             format!("{efi_mib} MiB FAT32 ESP (mirrored) + ")
         } else {
             String::new()

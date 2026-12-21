@@ -41,15 +41,16 @@ pub(super) fn prepare_erase(
     let need_lvm = plan.erase_use_lvm
         || (plan.encrypt && (want_swap_part || want_sep_home))
         || (use_raid && (want_swap_part || want_sep_home));
-    let need_unencrypted_boot = request.parch.bootloader == crate::model::BootloaderBackend::Refind
-        && target_uefi
-        && (plan.encrypt || need_lvm || use_raid);
+    let need_unencrypted_boot = target_uefi
+        && ((request.parch.bootloader == crate::model::BootloaderBackend::Refind
+            && (plan.encrypt || need_lvm || use_raid))
+            || (plan.encrypt && plan.luks_use_tpm2));
     let boot_size_mib = need_unencrypted_boot.then_some(1024);
 
     if need_lvm {
         validate_lvm_vg_name(&plan.erase_vg_name)?;
     }
-    if plan.encrypt && plan.luks_passphrase.is_empty() {
+    if plan.encrypt && !plan.luks_use_tpm2 && plan.luks_passphrase.is_empty() {
         bail!("LUKS passphrase cannot be empty when encryption is enabled.");
     }
     if need_lvm
@@ -132,6 +133,7 @@ pub(super) fn prepare_erase(
                 root_dev,
                 &plan.erase_vg_name,
                 &plan.luks_passphrase,
+                plan.luks_use_tpm2,
             )?;
             root_dev = crypt_dev;
         }

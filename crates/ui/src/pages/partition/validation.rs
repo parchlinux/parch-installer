@@ -31,8 +31,14 @@ impl PartitionPage {
         if sp.target_disk.is_empty() && !sp.raid_enabled {
             return Err("Please select an eligible target disk before continuing.".into());
         }
-        if sp.encrypt && sp.luks_passphrase.chars().count() < 4 {
+        if sp.encrypt && !sp.luks_use_tpm2 && sp.luks_passphrase.chars().count() < 4 {
             return Err("LUKS encryption passphrase must be at least 4 characters.".into());
+        }
+        if sp.encrypt && sp.luks_use_tpm2 && !parch_installer_core::disk::tpm2_available() {
+            return Err(
+                "No TPM2 device (/dev/tpmrm0 or /dev/tpm0) detected. Disable TPM2 unlock or enter a passphrase."
+                    .into(),
+            );
         }
         let use_raid = super::raid::raid_plan_active(sp);
         if super::raid::validate_erase_raid(st, sp)? {
@@ -55,9 +61,10 @@ impl PartitionPage {
         } else {
             0
         };
-        let boot_mib = if (sp.encrypt || will_need_lvm || use_raid)
-            && st.request.parch.bootloader == BootloaderBackend::Refind
-            && target_uefi
+        let boot_mib = if target_uefi
+            && ((st.request.parch.bootloader == BootloaderBackend::Refind
+                && (sp.encrypt || will_need_lvm || use_raid))
+                || (sp.encrypt && sp.luks_use_tpm2))
         {
             1024
         } else {

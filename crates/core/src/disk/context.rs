@@ -22,6 +22,7 @@ pub struct PreparedTarget {
     pub resume_offset: String,
     pub luks_mapper_name: String,
     pub luks_backing_partition: String,
+    pub luks_use_tpm2: bool,
     pub lvm_vg_name: String,
     pub lvm_root_lv: String,
     pub lvm_swap_lv: String,

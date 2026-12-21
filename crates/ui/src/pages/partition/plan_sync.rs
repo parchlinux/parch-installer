@@ -51,10 +51,16 @@ impl PartitionPage {
         }
 
         let encrypt_active = imp.encrypt_row.is_active();
+        let tpm2_active = encrypt_active && imp.luks_tpm2_row.is_active();
         let lvm_active = imp.erase_lvm_row.is_active();
         let separate_home = imp.erase_home_row.is_active();
         st.request.storage.encrypt = encrypt_active;
-        st.request.storage.luks_passphrase = imp.luks_pass_row.text().to_string();
+        st.request.storage.luks_use_tpm2 = tpm2_active;
+        st.request.storage.luks_passphrase = if tpm2_active {
+            String::new()
+        } else {
+            imp.luks_pass_row.text().to_string()
+        };
         st.request.storage.erase_separate_home = separate_home;
         st.request.storage.erase_use_lvm = lvm_active;
         let vg_text = imp.erase_vg_name_row.text().trim().to_string();

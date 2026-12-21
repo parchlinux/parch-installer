@@ -51,8 +51,6 @@ mod imp {
         #[template_child]
         pub toast_overlay: TemplateChild<adw::ToastOverlay>,
         #[template_child]
-        pub sidebar_toggle: TemplateChild<gtk4::ToggleButton>,
-        #[template_child]
         pub split_view: TemplateChild<adw::OverlaySplitView>,
         #[template_child]
         pub sidebar_logo: TemplateChild<gtk4::Image>,
@@ -176,11 +174,6 @@ impl InstallerWindow {
         }
 
         obj.load_css();
-        imp.sidebar_toggle
-            .bind_property("active", &*imp.split_view, "show-sidebar")
-            .bidirectional()
-            .sync_create()
-            .build();
 
         obj.build_steps(&shared);
         obj.refresh_all_probe_ui(&shared);
@@ -607,8 +600,6 @@ impl InstallerWindow {
         imp.sidebar_steps_heading
             .set_text(&crate::tr("sidebar-steps-heading"));
         imp.dry_run_badge.set_text(&crate::tr("dry-run-badge"));
-        imp.sidebar_toggle
-            .set_tooltip_text(Some(&crate::tr("sidebar-toggle-tip")));
         imp.cancel_btn.set_label(&crate::tr("button-cancel"));
         imp.back_btn.set_label(&crate::tr("button-back"));
 

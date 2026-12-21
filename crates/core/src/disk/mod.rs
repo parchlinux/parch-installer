@@ -22,6 +22,7 @@ pub use device::{blkid_uuid, parent_disk_path, partition_path};
 use filesystem::{delete_btrfs_subvolume_recursive, format_and_mount_root, setup_swapfile};
 pub use filesystem::{filesystem_backend, FilesystemBackend, FilesystemCapabilities};
 pub use fstab::{configured_btrfs_subvolumes, render_fstab, write_fstab};
+pub use luks2::tpm2_available;
 pub use lvm::validate_lvm_vg_name;
 use lvm::{infer_lvm_vg_from_path, setup_lvm_layout};
 pub use manual_storage::apply_manual_raid_and_lvm_ops;
