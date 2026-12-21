@@ -1,10 +1,26 @@
 use serde_json::Value as JsonValue;
-use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use super::run_cmd_stdout;
-use crate::model::{LvmLvInfo, LvmPvInfo, LvmVgInfo, RaidArrayInfo};
+use crate::model::{LvmLvInfo, LvmPvInfo, LvmVgInfo};
+
+const LVM_READONLY_CONFIG: &str = "global{metadata_read_only=1}";
+
+fn push_lvm_readonly_args(args: &mut Vec<&str>, read_only: bool) {
+    if read_only {
+        args.extend(["--readonly", "--nolocking", "--config", LVM_READONLY_CONFIG]);
+    }
+}
+
+fn blkid_tag_value(tag: &str, path: &str, read_only: bool) -> String {
+    let mut args = vec!["-s", tag, "-o", "value"];
+    if read_only {
+        args.extend(["-c", "/dev/null"]);
+    }
+    args.push(path);
+    run_cmd_stdout("blkid", &args)
+}
 
 fn parse_bytes_field(val: Option<&JsonValue>) -> u64 {
     match val {
@@ -19,122 +35,16 @@ fn parse_bytes_field(val: Option<&JsonValue>) -> u64 {
     }
 }
 
-pub fn probe_raid_arrays() -> Vec<RaidArrayInfo> {
-    let out = run_cmd_stdout(
-        "lsblk",
-        &[
-            "-b",
-            "-J",
-            "-o",
-            "NAME,PATH,TYPE,SIZE,FSTYPE,LABEL,MOUNTPOINT,UUID",
-        ],
-    );
-    if out.is_empty() {
-        return Vec::new();
-    }
-    let Ok(parsed) = serde_json::from_str::<JsonValue>(&out) else {
-        return Vec::new();
-    };
-    let Some(devices) = parsed.get("blockdevices").and_then(JsonValue::as_array) else {
-        return Vec::new();
-    };
-
-    let mut seen = BTreeSet::new();
-    let mut arrays = Vec::new();
-    let mut stack: Vec<&JsonValue> = devices.iter().collect();
-
-    while let Some(dev) = stack.pop() {
-        if let Some(children) = dev.get("children").and_then(JsonValue::as_array) {
-            for ch in children {
-                stack.push(ch);
-            }
-        }
-        let dtype = dev.get("type").and_then(JsonValue::as_str).unwrap_or("");
-        let name = dev.get("name").and_then(JsonValue::as_str).unwrap_or("");
-        if !dtype.starts_with("raid") && !name.starts_with("md") {
-            continue;
-        }
-        let path = dev
-            .get("path")
-            .and_then(JsonValue::as_str)
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("/dev/{name}"));
-        if path.is_empty() || !seen.insert(path.clone()) {
-            continue;
-        }
-
-        let mut info = RaidArrayInfo {
-            path: path.clone(),
-            name: name.to_string(),
-            level: dtype.to_string(),
-            size_bytes: parse_bytes_field(dev.get("size")),
-            state: String::new(),
-            uuid: dev
-                .get("uuid")
-                .and_then(JsonValue::as_str)
-                .unwrap_or("")
-                .to_string(),
-            metadata_version: String::new(),
-            members: Vec::new(),
-            fs_type: dev
-                .get("fstype")
-                .and_then(JsonValue::as_str)
-                .unwrap_or("")
-                .to_string(),
-            label: dev
-                .get("label")
-                .and_then(JsonValue::as_str)
-                .unwrap_or("")
-                .to_string(),
-            mountpoint: dev
-                .get("mountpoint")
-                .and_then(JsonValue::as_str)
-                .unwrap_or("")
-                .to_string(),
-        };
-
-        let slaves_dir = Path::new("/sys/class/block").join(name).join("slaves");
-        if let Ok(rd) = fs::read_dir(slaves_dir) {
-            let mut members: Vec<String> = rd
-                .flatten()
-                .map(|e| format!("/dev/{}", e.file_name().to_string_lossy()))
-                .collect();
-            members.sort();
-            info.members = members;
-        }
-
-        if nix::unistd::geteuid().is_root() {
-            let detail = run_cmd_stdout("mdadm", &["--detail", "--export", &path]);
-            for line in detail.lines() {
-                if let Some((k, v)) = line.split_once('=') {
-                    let val = v.trim();
-                    match k.trim() {
-                        "MD_LEVEL" if !val.is_empty() => info.level = val.to_string(),
-                        "MD_UUID" if !val.is_empty() => info.uuid = val.to_string(),
-                        "MD_METADATA" if !val.is_empty() => {
-                            info.metadata_version = val.to_string();
-                        }
-                        "MD_NAME" if !val.is_empty() => info.name = val.to_string(),
-                        _ => {}
-                    }
-                }
-            }
-            let state_path = Path::new("/sys/class/block")
-                .join(name)
-                .join("md/array_state");
-            if let Ok(st) = fs::read_to_string(state_path) {
-                info.state = st.trim().to_string();
-            }
-        }
-
-        arrays.push(info);
-    }
-
-    arrays.sort_by(|a, b| a.path.cmp(&b.path));
-    arrays
+pub fn probe_lvm() -> (Vec<LvmPvInfo>, Vec<LvmVgInfo>, Vec<LvmLvInfo>) {
+    probe_lvm_with_mode(false)
 }
 
-pub fn probe_lvm() -> (Vec<LvmPvInfo>, Vec<LvmVgInfo>, Vec<LvmLvInfo>) {
+/// LVM metadata reporting probe. In read-only mode every reporter command is
+/// invoked with lvm2's `--readonly`, `--nolocking`, and metadata read-only
+/// config so it cannot update metadata, take locks, or activate volumes.
+pub(crate) fn probe_lvm_with_mode(
+    read_only: bool,
+) -> (Vec<LvmPvInfo>, Vec<LvmVgInfo>, Vec<LvmLvInfo>) {
     let mut pvs = Vec::new();
     let mut vgs = Vec::new();
     let mut lvs = Vec::new();
@@ -143,18 +53,17 @@ pub fn probe_lvm() -> (Vec<LvmPvInfo>, Vec<LvmVgInfo>, Vec<LvmLvInfo>) {
         return (pvs, vgs, lvs);
     }
 
-    let pv_out = run_cmd_stdout(
-        "pvs",
-        &[
-            "--reportformat",
-            "json",
-            "--units",
-            "b",
-            "--nosuffix",
-            "-o",
-            "pv_name,vg_name,pv_size,pv_free",
-        ],
-    );
+    let mut pv_args = vec![
+        "--reportformat",
+        "json",
+        "--units",
+        "b",
+        "--nosuffix",
+        "-o",
+        "pv_name,vg_name,pv_size,pv_free",
+    ];
+    push_lvm_readonly_args(&mut pv_args, read_only);
+    let pv_out = run_cmd_stdout("pvs", &pv_args);
     let mut pvs_by_vg: BTreeMap<String, Vec<String>> = BTreeMap::new();
     if let Ok(parsed) = serde_json::from_str::<JsonValue>(&pv_out) {
         if let Some(reports) = parsed.get("report").and_then(JsonValue::as_array) {
@@ -192,18 +101,17 @@ pub fn probe_lvm() -> (Vec<LvmPvInfo>, Vec<LvmVgInfo>, Vec<LvmLvInfo>) {
         }
     }
 
-    let vg_out = run_cmd_stdout(
-        "vgs",
-        &[
-            "--reportformat",
-            "json",
-            "--units",
-            "b",
-            "--nosuffix",
-            "-o",
-            "vg_name,vg_size,vg_free",
-        ],
-    );
+    let mut vg_args = vec![
+        "--reportformat",
+        "json",
+        "--units",
+        "b",
+        "--nosuffix",
+        "-o",
+        "vg_name,vg_size,vg_free",
+    ];
+    push_lvm_readonly_args(&mut vg_args, read_only);
+    let vg_out = run_cmd_stdout("vgs", &vg_args);
     if let Ok(parsed) = serde_json::from_str::<JsonValue>(&vg_out) {
         if let Some(reports) = parsed.get("report").and_then(JsonValue::as_array) {
             for rep in reports {
@@ -231,18 +139,17 @@ pub fn probe_lvm() -> (Vec<LvmPvInfo>, Vec<LvmVgInfo>, Vec<LvmLvInfo>) {
         }
     }
 
-    let lv_out = run_cmd_stdout(
-        "lvs",
-        &[
-            "--reportformat",
-            "json",
-            "--units",
-            "b",
-            "--nosuffix",
-            "-o",
-            "lv_path,vg_name,lv_name,lv_size",
-        ],
-    );
+    let mut lv_args = vec![
+        "--reportformat",
+        "json",
+        "--units",
+        "b",
+        "--nosuffix",
+        "-o",
+        "lv_path,vg_name,lv_name,lv_size",
+    ];
+    push_lvm_readonly_args(&mut lv_args, read_only);
+    let lv_out = run_cmd_stdout("lvs", &lv_args);
     if let Ok(parsed) = serde_json::from_str::<JsonValue>(&lv_out) {
         if let Some(reports) = parsed.get("report").and_then(JsonValue::as_array) {
             for rep in reports {
@@ -261,15 +168,18 @@ pub fn probe_lvm() -> (Vec<LvmPvInfo>, Vec<LvmVgInfo>, Vec<LvmLvInfo>) {
                         let path = row
                             .get("lv_path")
                             .and_then(JsonValue::as_str)
+                            .filter(|s| !s.is_empty())
                             .map(str::to_string)
                             .unwrap_or_else(|| format!("/dev/{vg_name}/{name}"));
                         if vg_name.is_empty() || name.is_empty() {
                             continue;
                         }
-                        let fs_type =
-                            run_cmd_stdout("blkid", &["-s", "TYPE", "-o", "value", &path]);
-                        let label = run_cmd_stdout("blkid", &["-s", "LABEL", "-o", "value", &path]);
-                        let uuid = run_cmd_stdout("blkid", &["-s", "UUID", "-o", "value", &path]);
+                        if !Path::new(&path).exists() {
+                            continue;
+                        }
+                        let fs_type = blkid_tag_value("TYPE", &path, read_only);
+                        let label = blkid_tag_value("LABEL", &path, read_only);
+                        let uuid = blkid_tag_value("UUID", &path, read_only);
                         let mountpoint = run_cmd_stdout(
                             "findmnt",
                             &["-n", "--first-only", "-o", "TARGET", &path],

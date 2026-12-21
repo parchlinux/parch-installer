@@ -107,6 +107,16 @@ pub struct LoadedScriptPlugin {
     pub apply_script: Option<PathBuf>,
 }
 
+pub fn is_valid_plugin_id(plugin_id: &str) -> bool {
+    !plugin_id.is_empty()
+        && !plugin_id.starts_with('-')
+        && plugin_id != "."
+        && plugin_id != ".."
+        && plugin_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+}
+
 pub fn resolve_asset_path(raw: &str, base_dir: Option<&Path>) -> Option<PathBuf> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -119,7 +129,11 @@ pub fn resolve_asset_path(raw: &str, base_dir: Option<&Path>) -> Option<PathBuf>
     if let Some(dir) = base_dir {
         let joined = dir.join(p);
         if joined.is_file() {
-            return Some(joined);
+            let can_dir = fs::canonicalize(dir).ok()?;
+            let can_joined = fs::canonicalize(&joined).ok()?;
+            if can_joined.starts_with(&can_dir) {
+                return Some(can_joined);
+            }
         }
     }
     None
@@ -191,23 +205,43 @@ pub fn load_script_plugin(
     plugin_id: &str,
     config_dir: Option<&Path>,
 ) -> Result<Option<LoadedScriptPlugin>> {
+    if !is_valid_plugin_id(plugin_id) {
+        bail!("Invalid plugin ID '{plugin_id}': must be a single safe identifier without path separators.");
+    }
     for root in discover_plugin_search_dirs(config_dir) {
         let plugin_dir = root.join(plugin_id);
         let manifest_path = plugin_dir.join("plugin.toml");
         if !manifest_path.is_file() {
             continue;
         }
+        let can_root = fs::canonicalize(&root)
+            .with_context(|| format!("Failed to resolve plugin root {}", root.display()))?;
+        let can_dir = fs::canonicalize(&plugin_dir)
+            .with_context(|| format!("Failed to resolve plugin dir {}", plugin_dir.display()))?;
+        if !can_dir.starts_with(&can_root) {
+            bail!(
+                "Plugin '{plugin_id}' escapes plugin directory {}",
+                root.display()
+            );
+        }
         let text = fs::read_to_string(&manifest_path)
             .with_context(|| format!("Failed to read {}", manifest_path.display()))?;
         let manifest: ScriptPluginManifest = toml::from_str(&text)
             .with_context(|| format!("Invalid plugin manifest {}", manifest_path.display()))?;
-        let val_p = plugin_dir.join("validate.sh");
-        let app_p = plugin_dir.join("apply.sh");
+        if manifest.id != plugin_id {
+            bail!(
+                "Plugin manifest id '{}' in {} does not match workflow id '{plugin_id}'.",
+                manifest.id,
+                manifest_path.display()
+            );
+        }
+        let val_p = can_dir.join("validate.sh");
+        let app_p = can_dir.join("apply.sh");
         return Ok(Some(LoadedScriptPlugin {
             manifest,
             validate_script: val_p.is_file().then_some(val_p),
             apply_script: app_p.is_file().then_some(app_p),
-            plugin_dir,
+            plugin_dir: can_dir,
         }));
     }
     Ok(None)
@@ -246,6 +280,16 @@ pub fn run_plugin_validate(
     let Some(script) = &plugin.validate_script else {
         return Ok(());
     };
+    if dry_run {
+        // Script plugin hooks are arbitrary user code; never execute them in dry-run,
+        // even when the manifest still carries the legacy `supports_dry_run = true` flag.
+        tracing::info!(
+            plugin = %plugin.manifest.id,
+            script = %script.display(),
+            "skipping script plugin validation hook in dry-run mode"
+        );
+        return Ok(());
+    }
     let mut child = Command::new("bash")
         .arg(script)
         .env("PARCH_PLUGIN_DIR", &plugin.plugin_dir)

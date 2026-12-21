@@ -1,4 +1,4 @@
 target/
 pkg/
-Cargo.lock
 src/Cargo
+src/cargo/

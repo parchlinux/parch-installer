@@ -11,18 +11,7 @@ template $ParchInstallerWindow : Adw.ApplicationWindow {
     child: Box {
       orientation: vertical;
 
-      Adw.HeaderBar header_bar {
-        [start]
-        ToggleButton sidebar_toggle {
-          icon-name: "sidebar-show-symbolic";
-          active: true;
-          tooltip-text: "Toggle Steps Sidebar";
-
-          accessibility {
-            label: "Toggle Installation Steps Sidebar";
-          }
-        }
-      }
+      Adw.HeaderBar header_bar {}
 
       Adw.OverlaySplitView split_view {
         sidebar-position: start;

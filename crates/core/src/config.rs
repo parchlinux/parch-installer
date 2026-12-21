@@ -41,8 +41,7 @@ pub fn resolve_config_dir(override_dir: Option<&Path>) -> PathBuf {
 pub fn parse_toml_file(path: &Path) -> Result<Value> {
     let content = fs::read_to_string(path)
         .with_context(|| format!("Failed to read TOML config {}", path.display()))?;
-    let val: Value = content
-        .parse()
+    let val: Value = toml::from_str(&content)
         .with_context(|| format!("Invalid TOML syntax in {}", path.display()))?;
     if !val.is_table() {
         bail!("Expected TOML table at root of {}", path.display());
@@ -93,14 +92,17 @@ pub fn deep_merge_config(base: Value, override_val: Value) -> Value {
             }
         }
 
-        match (base_tbl.get(key).cloned(), val.is_table()) {
-            (Some(existing), true) if existing.is_table() => {
+        if val.is_table() {
+            if let Some(existing) = base_tbl
+                .get(key)
+                .filter(|existing| existing.is_table())
+                .cloned()
+            {
                 base_tbl.insert(key.clone(), deep_merge_config(existing, val.clone()));
-            }
-            _ => {
-                base_tbl.insert(key.clone(), val.clone());
+                continue;
             }
         }
+        base_tbl.insert(key.clone(), val.clone());
     }
 
     Value::Table(base_tbl)
@@ -111,9 +113,7 @@ pub fn load_config(config_dir: Option<&Path>) -> Result<Value> {
     let base_raw = if defaults_file.is_file() {
         parse_toml_file(defaults_file)?
     } else {
-        EMBEDDED_DEFAULTS_TOML
-            .parse::<Value>()
-            .context("Failed to parse embedded defaults.toml")?
+        toml::from_str(EMBEDDED_DEFAULTS_TOML).context("Failed to parse embedded defaults.toml")?
     };
 
     let mut merged = base_raw;
@@ -128,7 +128,7 @@ pub fn load_config(config_dir: Option<&Path>) -> Result<Value> {
     if conf_d.is_dir() {
         let mut drop_ins: Vec<PathBuf> = fs::read_dir(&conf_d)?
             .filter_map(|e| e.ok().map(|de| de.path()))
-            .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("toml"))
+            .filter(|p| p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("toml"))
             .collect();
         drop_ins.sort();
         for p in drop_ins {
@@ -172,7 +172,7 @@ pub fn get_u64(cfg: &Value, section: &str, key: &str, default: u64) -> u64 {
     cfg.get(section)
         .and_then(|s| s.get(key))
         .and_then(Value::as_integer)
-        .map(|i| i.max(0) as u64)
+        .and_then(|i| u64::try_from(i).ok())
         .unwrap_or(default)
 }
 
@@ -273,7 +273,7 @@ pub fn resolve_distro_branding(cfg: &Value) -> DistroBranding {
 pub fn validate_config(config_dir: Option<&Path>) -> Result<Vec<String>> {
     let cfg = load_config(config_dir)?;
     let mut notes = Vec::new();
-    let ext_dir = resolve_config_dir(config_dir);
+    let _ext_dir = resolve_config_dir(config_dir);
 
     let steps = get_str_list(&cfg, "workflow", "steps");
     if steps.is_empty() {
@@ -305,21 +305,12 @@ pub fn validate_config(config_dir: Option<&Path>) -> Result<Vec<String>> {
             }
             notes.push(format!("Verified choice plugin: {pid}"));
         } else if let Some(pid) = step.strip_prefix("plugin:") {
-            let p1 = ext_dir.join("plugins").join(pid).join("plugin.toml");
-            let p2 = Path::new("/usr/share/parch-installer/plugins")
-                .join(pid)
-                .join("plugin.toml");
-            let chosen = if p1.is_file() {
-                p1
-            } else if p2.is_file() {
-                p2
-            } else {
-                bail!("Workflow references 'plugin:{pid}', but plugin.toml was not found");
-            };
-            parse_toml_file(&chosen)?;
+            let loaded = crate::plugins::load_script_plugin(pid, config_dir)?.ok_or_else(|| {
+                eyre::eyre!("Workflow references 'plugin:{pid}', but plugin.toml was not found")
+            })?;
             notes.push(format!(
                 "Verified script plugin manifest: {}",
-                chosen.display()
+                loaded.plugin_dir.join("plugin.toml").display()
             ));
         } else {
             bail!("Unknown workflow step identifier: '{step}'");

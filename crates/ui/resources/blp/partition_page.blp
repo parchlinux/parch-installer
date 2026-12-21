@@ -99,9 +99,38 @@ template $ParchPartitionPage : Adw.Bin {
             subtitle: "Protect your data with full-disk encryption.";
           }
 
+          Adw.SwitchRow luks_tpm2_row {
+            title: "Unlock Automatically with TPM2 (Experimental)";
+            subtitle: "Uses systemd-cryptenroll (PCR 0+7) instead of requiring a boot passphrase.";
+            visible: false;
+          }
+
           Adw.PasswordEntryRow luks_pass_row {
             title: "Encryption Passphrase";
             visible: false;
+          }
+
+          Box luks_entropy_box {
+            orientation: vertical;
+            spacing: 4;
+            margin-top: 2;
+            margin-bottom: 6;
+            margin-start: 12;
+            margin-end: 12;
+            visible: false;
+
+            LevelBar luks_entropy_bar {
+              min-value: 0;
+              max-value: 4;
+              value: 0;
+              hexpand: true;
+            }
+
+            Label luks_entropy_label {
+              label: "Entropy: 0 bits";
+              xalign: 0;
+              styles ["caption", "dim-label"]
+            }
           }
 
           Adw.SwitchRow erase_lvm_row {
@@ -116,8 +145,42 @@ template $ParchPartitionPage : Adw.Bin {
           }
 
           Adw.SwitchRow erase_raid_row {
-            title: "Use Software RAID (mdadm)";
-            subtitle: "Combine multiple disks into a single RAID 0, 1, 5, 6, or 10 array.";
+            title: "Use RAID (mdadm or Native Btrfs)";
+            subtitle: "Combine disks with mdadm RAID (0/1/5/6/10) or native Btrfs RAID1 mirroring.";
+          }
+
+          Adw.ComboRow erase_raid_backend_row {
+            title: "RAID Backend";
+            use-subtitle: true;
+            visible: false;
+          }
+
+          Adw.ActionRow erase_raid_native_profile_row {
+            title: "Native Btrfs RAID Profile";
+            subtitle: "RAID1 data and metadata mirrored across exactly two disks.";
+            visible: false;
+          }
+
+          Adw.ActionRow erase_raid_native_restrictions_row {
+            title: "Native Btrfs RAID1 Restrictions";
+            subtitle: "Requires Erase Disk on UEFI with exactly two disks, Btrfs, and no swap or hibernation, encryption, LVM, or separate /home. A 1 GiB /boot and EFI partition are reserved on each disk.";
+            visible: false;
+
+            [prefix]
+            Image {
+              icon-name: "dialog-information-symbolic";
+            }
+          }
+
+          Adw.ActionRow erase_raid_native_notice_row {
+            title: "Native Btrfs RAID1 Notice";
+            subtitle: "";
+            visible: false;
+
+            [prefix]
+            Image {
+              icon-name: "emblem-important-symbolic";
+            }
           }
 
           Adw.ComboRow erase_raid_level_row {

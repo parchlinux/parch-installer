@@ -510,7 +510,7 @@ impl UsersPage {
 
         validate_posix_username(&user.username).map_err(translate_validation_msg)?;
         validate_hostname(&user.hostname).map_err(translate_validation_msg)?;
-        if user.password.len() < 4 {
+        if user.password.chars().count() < 4 {
             return Err(tr("err-pw-short"));
         }
         if user.password != imp.pw_confirm_row.text() {
@@ -522,7 +522,14 @@ impl UsersPage {
                 let cand_disk = parent_disk_path(&cand.partition);
                 let sp = &st.request.storage;
                 let wiped = match sp.mode {
-                    PartitionMode::Erase => sp.target_disk == cand_disk,
+                    PartitionMode::Erase => {
+                        sp.target_disk == cand_disk
+                            || (sp.raid_enabled
+                                && sp
+                                    .raid_disks
+                                    .iter()
+                                    .any(|d| d == &cand_disk || d == &cand.partition))
+                    }
                     PartitionMode::Manual => {
                         sp.operations.iter().any(|op| {
                             (op.kind == PartitionOpKind::NewTable && op.disk_path == cand_disk)
@@ -533,6 +540,24 @@ impl UsersPage {
                         }) || sp.manual.as_ref().is_some_and(|m| {
                             (m.root_partition == cand.partition && m.format_root)
                                 || (m.home_partition == cand.partition && m.format_home)
+                        }) || sp.manual_raid_ops.iter().any(|op| match op {
+                            parch_installer_core::model::ManualRaidOp::Create {
+                                members, ..
+                            } => members
+                                .iter()
+                                .any(|m| m == &cand.partition || m == &cand_disk),
+                            _ => false,
+                        }) || sp.manual_lvm_ops.iter().any(|op| match op {
+                            parch_installer_core::model::ManualLvmOp::PvCreate { device } => {
+                                device == &cand.partition || device == &cand_disk
+                            }
+                            parch_installer_core::model::ManualLvmOp::VgCreate { pvs, .. } => pvs
+                                .iter()
+                                .any(|pv| pv == &cand.partition || pv == &cand_disk),
+                            parch_installer_core::model::ManualLvmOp::VgExtend { pv, .. } => {
+                                pv == &cand.partition || pv == &cand_disk
+                            }
+                            _ => false,
                         })
                     }
                     PartitionMode::Refresh => {

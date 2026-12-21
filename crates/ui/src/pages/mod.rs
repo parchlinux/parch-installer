@@ -1,7 +1,12 @@
+pub mod finished;
+pub mod install;
+pub mod keyboard;
+pub mod locale;
 pub mod locale_kb;
 pub mod parch_settings;
 pub mod partition;
 pub mod plugins_page;
+pub mod summary;
 pub mod summary_install_finished;
 pub mod users;
 pub mod welcome;

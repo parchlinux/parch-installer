@@ -265,37 +265,24 @@ pub fn build_script_plugin_page(
 
     for field in &manifest.fields {
         let group = adw::PreferencesGroup::builder().title(&field.title).build();
-        let default_json = field
-            .default
-            .as_ref()
-            .and_then(|v| serde_json::to_value(v).ok())
-            .unwrap_or(json!(""));
-
-        {
+        let stored_val = {
             let mut st = state.borrow_mut();
             let ans = st.request.plugin_answers.entry(pid.clone()).or_default();
-            ans.entry(field.id.clone()).or_insert_with(|| {
-                if field.options.is_empty() {
-                    default_json.clone()
-                } else {
-                    let s = default_json.as_str().unwrap_or("");
-                    if s.is_empty() {
+            ans.entry(field.id.clone())
+                .or_insert_with(|| {
+                    let default_json = field
+                        .default
+                        .as_ref()
+                        .and_then(|v| serde_json::to_value(v).ok())
+                        .unwrap_or(json!(""));
+                    if !field.options.is_empty() && default_json.as_str().unwrap_or("").is_empty() {
                         json!(field.options[0].id)
                     } else {
-                        default_json.clone()
+                        default_json
                     }
-                }
-            });
-        }
-
-        let stored_val = state
-            .borrow()
-            .request
-            .plugin_answers
-            .get(&pid)
-            .and_then(|m| m.get(&field.id))
-            .cloned()
-            .unwrap_or_else(|| default_json.clone());
+                })
+                .clone()
+        };
 
         match field.kind.as_str() {
             "radio" => {

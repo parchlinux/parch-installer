@@ -51,7 +51,7 @@ pub fn configured_btrfs_subvolumes(cfg: &Value, swap_mode: SwapMode) -> Vec<(Str
                 }
             }
         }
-        if !subvols.iter().any(|(_, s)| s == &swap_sub) {
+        if !subvols.iter().any(|(m, s)| m == &swap_mp || s == &swap_sub) {
             subvols.push((swap_mp, swap_sub));
         }
     }
@@ -68,9 +68,18 @@ pub fn render_fstab(prepared: &PreparedTarget, dry_run: bool) -> String {
 
     let root_uuid = blkid_uuid(&prepared.root_partition, dry_run);
     if prepared.filesystem == FilesystemType::Btrfs && !prepared.btrfs_subvolumes.is_empty() {
-        for (mp, sub) in &prepared.btrfs_subvolumes {
+        let mut sorted: Vec<_> = prepared.btrfs_subvolumes.iter().collect();
+        sorted.sort_by_key(|entry| {
+            let t = entry.0.trim_matches('/');
+            if t.is_empty() {
+                0
+            } else {
+                t.split('/').count()
+            }
+        });
+        for (mp, sub) in sorted {
             let opts = if mp == "/swap" {
-                "nodatacow,noatime"
+                "noatime"
             } else {
                 "noatime,compress=zstd:3,space_cache=v2"
             };
@@ -79,37 +88,48 @@ pub fn render_fstab(prepared: &PreparedTarget, dry_run: bool) -> String {
                 sub.trim_start_matches('/')
             ));
         }
+    } else if prepared.filesystem == FilesystemType::Btrfs {
+        lines.push(format!(
+            "UUID={root_uuid} / btrfs noatime,compress=zstd:3,space_cache=v2 0 0"
+        ));
     } else {
         lines.push(format!("UUID={root_uuid} / ext4 defaults,noatime 0 1"));
     }
 
     if !prepared.home_partition.is_empty() {
         let u = blkid_uuid(&prepared.home_partition, dry_run);
-        let hfs = {
-            let detected = blkid_fstype(&prepared.home_partition, dry_run);
-            if matches!(detected.as_str(), "btrfs" | "xfs") {
-                detected
-            } else {
-                "ext4".to_string()
-            }
+        let detected = blkid_fstype(&prepared.home_partition, dry_run);
+        let (hfs, pass) = match detected.as_str() {
+            "btrfs" | "xfs" => (detected.as_str(), "0"),
+            "ext2" | "ext3" | "ext4" => (detected.as_str(), "2"),
+            _ => ("ext4", "2"),
         };
-        lines.push(format!("UUID={u} /home {hfs} defaults,noatime 0 2"));
+        lines.push(format!("UUID={u} /home {hfs} defaults,noatime 0 {pass}"));
     }
     if !prepared.boot_partition.is_empty() {
         let u = blkid_uuid(&prepared.boot_partition, dry_run);
-        let bfs = {
-            let detected = blkid_fstype(&prepared.boot_partition, dry_run);
-            if matches!(detected.as_str(), "btrfs" | "xfs" | "vfat") {
-                detected
-            } else {
-                "ext4".to_string()
-            }
+        let detected = blkid_fstype(&prepared.boot_partition, dry_run);
+        let (bfs, opts, pass) = match detected.as_str() {
+            "btrfs" | "xfs" => (detected.as_str(), "defaults,noatime", "0"),
+            "vfat" => ("vfat", "umask=0077", "2"),
+            "ext2" | "ext3" | "ext4" => (detected.as_str(), "defaults,noatime", "2"),
+            _ => ("ext4", "defaults,noatime", "2"),
         };
-        lines.push(format!("UUID={u} /boot {bfs} defaults,noatime 0 2"));
+        let extra = if !prepared.secondary_boot_partitions.is_empty() {
+            ",nofail"
+        } else {
+            ""
+        };
+        lines.push(format!("UUID={u} /boot {bfs} {opts}{extra} 0 {pass}"));
     }
     if !prepared.efi_partition.is_empty() {
         let u = blkid_uuid(&prepared.efi_partition, dry_run);
-        lines.push(format!("UUID={u} /boot/efi vfat umask=0077 0 2"));
+        let extra = if !prepared.secondary_efi_partitions.is_empty() {
+            ",nofail"
+        } else {
+            ""
+        };
+        lines.push(format!("UUID={u} /boot/efi vfat umask=0077{extra} 0 2"));
     }
     if !prepared.swap_partition.is_empty() {
         let u = blkid_uuid(&prepared.swap_partition, dry_run);

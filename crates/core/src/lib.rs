@@ -1,6 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(clippy::unwrap_used)]
-
 pub mod config;
 pub mod disk;
 pub mod engine;

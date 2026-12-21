@@ -70,7 +70,7 @@ pub fn extract_rootfs(cfg: &Value, ctx: &MountContext) -> Result<()> {
         return Ok(());
     }
 
-    let stage = Path::new("/run/parch-rootfs-mount");
+    let stage = Path::new("/tmp/parch-rootfs-mount");
     let stage_s = stage.to_string_lossy().to_string();
     if !ctx.dry_run {
         let _ = ctx.run("umount", &[&stage_s], None, false);
@@ -90,6 +90,9 @@ pub fn extract_rootfs(cfg: &Value, ctx: &MountContext) -> Result<()> {
             "--exclude=/sys/*",
             "--exclude=/tmp/*",
             "--exclude=/run/*",
+            "--exclude=/mnt/*",
+            "--exclude=/media/*",
+            "--exclude=/lost+found",
             &src_slash,
             &dst_slash,
         ],

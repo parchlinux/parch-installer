@@ -138,6 +138,11 @@ template $ParchSettingsPage : Adw.Bin {
               group: rtc_auto_btn;
             }
           }
+
+          Adw.SwitchRow win_utc_row {
+            title: "Sync Windows Clock to UTC (Experimental)";
+            subtitle: "Mounts the Windows NTFS partition and writes RealTimeIsUniversal=1 to the SYSTEM registry hive (requires chntpw/reged).";
+          }
         }
 
         Adw.PreferencesGroup general_group {
