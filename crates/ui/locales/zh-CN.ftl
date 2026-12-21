@@ -1,3 +1,6 @@
+### language-name: 简体中文
+### language-direction: ltr
+
 system-installer = 系统安装程序
 sidebar-steps-heading = 安装步骤
 dry-run-badge = 模拟运行模式（安全预览）
@@ -352,3 +355,32 @@ step-a11y-current = 当前第 { $num } 步：{ $title }
 step-a11y-upcoming = 即将进行第 { $num } 步：{ $title }
 err-welcome-requirements = 系统要求检查未通过：{ $items }。
 err-worker-disconnected = 特权工作进程意外退出，未返回完成状态。
+
+part-raid-enable-title = 使用 RAID（mdadm 或原生 Btrfs）
+part-raid-enable-sub = 使用 mdadm RAID（0/1/5/6/10）或原生 Btrfs RAID1 镜像组合磁盘。
+part-raid-backend-title = RAID 后端
+part-raid-backend-mdadm = mdadm 软件 RAID（RAID 0/1/5/6/10）
+part-raid-backend-btrfs = 原生 Btrfs RAID1（双盘镜像，数据 + 元数据）
+part-raid-native-profile-title = 原生 Btrfs RAID 配置
+part-raid-native-profile-sub = RAID1 将数据和元数据镜像到恰好两块磁盘。
+part-raid-native-restrictions-title = 原生 Btrfs RAID1 限制
+part-raid-native-restrictions-sub = 需要在 UEFI 上使用“擦除磁盘”模式、恰好两块磁盘、Btrfs，且不支持交换/休眠、加密、LVM 或单独 /home。每块磁盘保留 1 GiB /boot 和 EFI 分区。
+part-raid-notice-title = 原生 Btrfs RAID1 提示
+part-raid-notice-changed = 原生 Btrfs RAID1 需要兼容设置，已调整：{ $changes }
+part-raid-notice-changed-fs = 文件系统已切换为 Btrfs。
+part-raid-notice-changed-swap = 交换空间已切换为无交换。
+part-raid-notice-blocked = 未选择原生 Btrfs RAID1，因为：{ $reasons }。请解决这些不兼容项后重新选择。
+part-raid-blocker-not-erase = 仅支持擦除磁盘模式
+part-raid-blocker-legacy-bios = 需要 UEFI 固件（不支持传统 BIOS）
+part-raid-blocker-two-disks = 需要至少两块符合条件的非 live 磁盘
+part-raid-blocker-disk-count = 必须选择恰好两块磁盘
+part-raid-blocker-encrypt = 必须关闭加密（LUKS2）
+part-raid-blocker-lvm = 必须关闭 LVM
+part-raid-blocker-separate-home = 必须关闭单独 /home
+part-raid-preview-btrfs = 擦除 { $disks }：每块磁盘 { $efi } MiB FAT32 ESP + 1.0 GiB /boot -> 原生 Btrfs RAID1（数据 + 元数据镜像） | 约 { $usable } 可用 -> Btrfs
+part-raid-native-need-two = 原生 Btrfs RAID1 需要恰好两块选中的磁盘（当前 { $count } 块）。
+part-raid-native-invalid = 原生 Btrfs RAID1 配置无效：{ $err }
+summary-extra-raid-btrfs = { " " }+ 原生 Btrfs RAID1（数据 + 元数据镜像；将擦除两块磁盘：{ $disks }）
+summary-extra-raid-mdadm = { " " }+ mdadm RAID：{ $level }（将擦除磁盘：{ $disks }）
+summary-btrfs-raid-target = 原生 Btrfs RAID1（擦除 { $disks }）
+summary-mdadm-raid-target = mdadm RAID（{ $disks }）

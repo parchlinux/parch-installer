@@ -11,11 +11,14 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use crate::pages::locale_kb::{KeyboardPage, LocalePage};
+use crate::pages::finished::FinishedPage;
+use crate::pages::install::InstallPage;
+use crate::pages::keyboard::KeyboardPage;
+use crate::pages::locale::LocalePage;
 use crate::pages::parch_settings::ParchSettingsPage;
 use crate::pages::partition::PartitionPage;
 use crate::pages::plugins_page::{build_choice_plugin_page, build_script_plugin_page};
-use crate::pages::summary_install_finished::{FinishedPage, InstallPage, SummaryPage};
+use crate::pages::summary::SummaryPage;
 use crate::pages::users::UsersPage;
 use crate::pages::welcome::WelcomePage;
 use crate::{announce_text, set_a11y_label, SharedState};
@@ -23,7 +26,12 @@ use parch_installer_core::model::{CheckStatus, MigrationCandidate, WorkerCommand
 use parch_installer_core::plugins::{
     resolve_workflow_plugins, ChoicePluginSpec, LoadedScriptPlugin,
 };
-use parch_installer_core::probe::{probe_system, scan_migration_candidates};
+use parch_installer_core::probe::{
+    probe_system, probe_system_read_only, scan_migration_candidates,
+};
+
+type RestartHandler = Rc<dyn Fn()>;
+type SupportHandler = Rc<dyn Fn(&str)>;
 
 pub(crate) struct StepEntry {
     key: String,
@@ -76,6 +84,8 @@ mod imp {
         pub step_labels: RefCell<Vec<gtk4::Label>>,
         pub current_idx: Cell<usize>,
         pub installing: Cell<bool>,
+        pub restart_handler: Rc<RefCell<Option<RestartHandler>>>,
+        pub support_handler: Rc<RefCell<Option<SupportHandler>>>,
         pub log_history: RefCell<Vec<String>>,
         pub plugin_sync_callbacks: RefCell<Vec<Rc<dyn Fn()>>>,
 
@@ -140,6 +150,10 @@ impl InstallerWindow {
         let obj: Self = glib::Object::builder().property("application", app).build();
         let imp = obj.imp();
         *imp.state.borrow_mut() = Some(Rc::clone(&shared));
+        *imp.restart_handler.borrow_mut() = Some(Rc::new(spawn_system_reboot));
+        *imp.support_handler.borrow_mut() = Some(Rc::new(|url: &str| {
+            let _ = gio::AppInfo::launch_default_for_uri(url, None::<&gio::AppLaunchContext>);
+        }));
 
         {
             let st = shared.borrow();
@@ -222,6 +236,7 @@ impl InstallerWindow {
     fn build_steps(&self, state: &SharedState) {
         let imp = self.imp();
         let st_ref = state.borrow();
+        let dry_run = st_ref.dry_run;
         let (choices, scripts) =
             resolve_workflow_plugins(&st_ref.cfg, st_ref.config_dir.as_deref()).unwrap_or_default();
         *imp.choice_plugins.borrow_mut() = choices.clone();
@@ -232,7 +247,7 @@ impl InstallerWindow {
         let raw_steps = parch_installer_core::config::get_str_list(&cfg_clone, "workflow", "steps");
         drop(st_ref);
 
-        let welcome_pg = WelcomePage::new(&branding);
+        let welcome_pg = WelcomePage::new_with_dry_run(&branding, dry_run);
         {
             let obj_c = self.clone();
             let st_c = Rc::clone(state);
@@ -258,11 +273,15 @@ impl InstallerWindow {
 
         let kb_pg = {
             let st_c = Rc::clone(state);
-            KeyboardPage::new(&cfg_clone, move |layout, variant| {
-                let mut st = st_c.borrow_mut();
-                st.request.keyboard_layout = layout.to_string();
-                st.request.keyboard_variant = variant.to_string();
-            })
+            KeyboardPage::new_with_dry_run(
+                &cfg_clone,
+                move |layout, variant| {
+                    let mut st = st_c.borrow_mut();
+                    st.request.keyboard_layout = layout.to_string();
+                    st.request.keyboard_variant = variant.to_string();
+                },
+                dry_run,
+            )
         };
 
         let parch_pg = {
@@ -292,8 +311,9 @@ impl InstallerWindow {
         };
 
         let sum_pg = SummaryPage::new(&branding);
-        let inst_pg = InstallPage::new(&cfg_clone);
+        let inst_pg = InstallPage::new_with_dry_run(&cfg_clone, dry_run);
         let fin_pg = FinishedPage::new(&branding);
+        fin_pg.set_dry_run(dry_run);
 
         {
             let obj_c = self.clone();
@@ -301,13 +321,21 @@ impl InstallerWindow {
                 .close_button()
                 .connect_clicked(move |_| obj_c.destroy());
         }
-        fin_pg.reboot_button().connect_clicked(|_| {
-            let _ = Command::new("systemctl").args(["-i", "reboot"]).spawn();
-        });
+        {
+            let fin_weak = fin_pg.downgrade();
+            let handler = Rc::clone(&imp.restart_handler);
+            fin_pg.reboot_button().connect_clicked(move |_| {
+                let allowed =
+                    !dry_run && fin_weak.upgrade().is_some_and(|page| page.reboot_allowed());
+                invoke_restart_if_allowed(allowed, handler.borrow().as_ref());
+            });
+        }
         {
             let url = branding.support_url.clone();
+            let support_dry_run = dry_run;
+            let handler = Rc::clone(&imp.support_handler);
             fin_pg.support_button().connect_clicked(move |_| {
-                let _ = gio::AppInfo::launch_default_for_uri(&url, None::<&gio::AppLaunchContext>);
+                invoke_support_if_allowed(support_dry_run, &url, handler.borrow().as_ref());
             });
         }
 
@@ -671,10 +699,17 @@ impl InstallerWindow {
     }
 
     fn recheck_hardware(&self, state: &SharedState) {
-        let cfg = state.borrow().cfg.clone();
+        let (cfg, dry_run) = {
+            let st = state.borrow();
+            (st.cfg.clone(), st.dry_run)
+        };
         let (tx, rx) = mpsc::channel();
         thread::spawn(move || {
-            let p = probe_system(&cfg);
+            let p = if dry_run {
+                probe_system_read_only(&cfg)
+            } else {
+                probe_system(&cfg)
+            };
             let _ = tx.send(p);
         });
 
@@ -722,26 +757,26 @@ impl InstallerWindow {
 
         let (tx, rx) = mpsc::channel::<Vec<MigrationCandidate>>();
         thread::spawn(move || {
-            let cands = if nix::unistd::geteuid().is_root() {
-                scan_migration_candidates(&disks)
-            } else if !dry {
-                let mut cmd = if which_exists("pkexec") {
-                    let mut c = Command::new("pkexec");
-                    c.args(&base_cmd);
-                    c
-                } else {
-                    let mut c = Command::new(&base_cmd[0]);
-                    c.args(&base_cmd[1..]);
-                    c
-                };
-                cmd.arg("--scan-migration");
-                cmd.output()
-                    .ok()
-                    .filter(|o| o.status.success())
-                    .and_then(|o| serde_json::from_slice(&o.stdout).ok())
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
+            let cands = match migration_scan_mode(dry, nix::unistd::geteuid().is_root()) {
+                MigrationScanMode::DryRunEmpty => Vec::new(),
+                MigrationScanMode::RootDirect => scan_migration_candidates(&disks),
+                MigrationScanMode::PrivilegedWorker => {
+                    let mut cmd = if which_exists("pkexec") {
+                        let mut c = Command::new("pkexec");
+                        c.args(&base_cmd);
+                        c
+                    } else {
+                        let mut c = Command::new(&base_cmd[0]);
+                        c.args(&base_cmd[1..]);
+                        c
+                    };
+                    cmd.arg("--scan-migration");
+                    cmd.output()
+                        .ok()
+                        .filter(|o| o.status.success())
+                        .and_then(|o| serde_json::from_slice(&o.stdout).ok())
+                        .unwrap_or_default()
+                }
             };
             let _ = tx.send(cands);
         });
@@ -1148,14 +1183,14 @@ impl InstallerWindow {
                 }
                 false
             }
-            WorkerEvent::Finished { .. } => {
+            WorkerEvent::Finished { ok } => {
                 imp.installing.set(false);
                 if let Some(ref ipg) = *imp.install_page.borrow() {
                     ipg.stop_slideshow();
                 }
                 let full_log = imp.log_history.borrow().join("\n");
                 if let Some(ref fpg) = *imp.finished_page.borrow() {
-                    fpg.show_result(true, None, None, &full_log);
+                    fpg.show_result(ok, None, None, &full_log);
                 }
                 if let Some(fin_idx) = imp.steps.borrow().iter().position(|s| s.key == "finished") {
                     self.go_to_step(fin_idx, true);
@@ -1255,6 +1290,51 @@ impl InstallerWindow {
     }
 }
 
+fn spawn_system_reboot() {
+    let _ = Command::new("systemctl").args(["-i", "reboot"]).spawn();
+}
+
+fn invoke_restart_if_allowed(allowed: bool, handler: Option<&RestartHandler>) -> bool {
+    if !allowed {
+        return false;
+    }
+    if let Some(callback) = handler {
+        callback();
+        true
+    } else {
+        false
+    }
+}
+
+fn invoke_support_if_allowed(dry_run: bool, url: &str, handler: Option<&SupportHandler>) -> bool {
+    if dry_run {
+        return false;
+    }
+    if let Some(callback) = handler {
+        callback(url);
+        true
+    } else {
+        false
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MigrationScanMode {
+    DryRunEmpty,
+    RootDirect,
+    PrivilegedWorker,
+}
+
+fn migration_scan_mode(dry_run: bool, is_root: bool) -> MigrationScanMode {
+    if dry_run {
+        MigrationScanMode::DryRunEmpty
+    } else if is_root {
+        MigrationScanMode::RootDirect
+    } else {
+        MigrationScanMode::PrivilegedWorker
+    }
+}
+
 fn which_exists(bin: &str) -> bool {
     if let Ok(paths) = std::env::var("PATH") {
         for dir in paths.split(':') {
@@ -1264,4 +1344,222 @@ fn which_exists(bin: &str) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::InstallerState;
+    use parch_installer_core::config::{load_config, resolve_distro_branding};
+    use parch_installer_core::model::{DiskInfo, InstallRequest, SystemProbe};
+
+    #[test]
+    fn dry_run_scan_prefers_empty_mode_even_as_root() {
+        assert_eq!(
+            migration_scan_mode(true, true),
+            MigrationScanMode::DryRunEmpty
+        );
+        assert_eq!(
+            migration_scan_mode(true, false),
+            MigrationScanMode::DryRunEmpty
+        );
+        assert_eq!(
+            migration_scan_mode(false, true),
+            MigrationScanMode::RootDirect
+        );
+        assert_eq!(
+            migration_scan_mode(false, false),
+            MigrationScanMode::PrivilegedWorker
+        );
+    }
+
+    #[test]
+    fn dry_run_activation_never_invokes_fake_handlers() {
+        let restart_calls = Rc::new(Cell::new(0u32));
+        let rc = Rc::clone(&restart_calls);
+        let restart_handler: Rc<dyn Fn()> = Rc::new(move || rc.set(rc.get() + 1));
+
+        assert!(!invoke_restart_if_allowed(false, Some(&restart_handler)));
+        assert_eq!(restart_calls.get(), 0);
+        assert!(invoke_restart_if_allowed(true, Some(&restart_handler)));
+        assert_eq!(restart_calls.get(), 1);
+
+        let support_calls = Rc::new(Cell::new(0u32));
+        let sc = Rc::clone(&support_calls);
+        let support_handler: Rc<dyn Fn(&str)> = Rc::new(move |_| sc.set(sc.get() + 1));
+
+        assert!(!invoke_support_if_allowed(
+            true,
+            "https://example.invalid/support",
+            Some(&support_handler)
+        ));
+        assert_eq!(support_calls.get(), 0);
+        assert!(invoke_support_if_allowed(
+            false,
+            "https://example.invalid/support",
+            Some(&support_handler)
+        ));
+        assert_eq!(support_calls.get(), 1);
+    }
+
+    fn test_state(dry_run: bool) -> SharedState {
+        let cfg = load_config(None).expect("load default config");
+        let branding = resolve_distro_branding(&cfg);
+        let probe = SystemProbe {
+            is_uefi: true,
+            internet_connected: true,
+            total_ram_bytes: 8 * 1024 * 1024 * 1024,
+            cpu_cores: 4,
+            disks: vec![DiskInfo {
+                path: "/dev/sda".into(),
+                name: "sda".into(),
+                model: "TestDisk".into(),
+                size_bytes: 120 * 1024 * 1024 * 1024,
+                is_rotational: false,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut request = InstallRequest::default();
+        request.storage.target_disk = "/dev/sda".into();
+        request.user.username = "tester".into();
+        request.user.password = "secret123".into();
+
+        Rc::new(RefCell::new(InstallerState {
+            cfg,
+            branding,
+            probe,
+            request,
+            config_dir: None,
+            dry_run,
+        }))
+    }
+
+    fn widget_visible(widget: &gtk4::Widget) -> bool {
+        widget.property::<bool>("visible")
+    }
+
+    fn widget_sensitive(widget: &gtk4::Widget) -> bool {
+        widget.property::<bool>("sensitive")
+    }
+
+    fn finished_page(win: &InstallerWindow) -> FinishedPage {
+        win.imp()
+            .finished_page
+            .borrow()
+            .as_ref()
+            .expect("finished page")
+            .clone()
+    }
+
+    #[test]
+    #[ignore = "requires a headless GTK display (run under xvfb-run)"]
+    fn dry_run_reboot_and_support_activations_cannot_call_handlers() {
+        if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
+            return;
+        }
+        let _ = crate::register_resources();
+        let _ = gtk4::init();
+        let _ = adw::init();
+
+        let app = adw::Application::builder()
+            .application_id("com.parchlinux.installerDryRunTest")
+            .build();
+        let completed = Rc::new(Cell::new(false));
+        let completed_c = Rc::clone(&completed);
+        app.connect_activate(move |app| {
+            let dry_win = InstallerWindow::new(app, test_state(true));
+            let restart_calls = Rc::new(Cell::new(0u32));
+            let rc = Rc::clone(&restart_calls);
+            *dry_win.imp().restart_handler.borrow_mut() =
+                Some(Rc::new(move || rc.set(rc.get() + 1)));
+            let support_calls = Rc::new(Cell::new(0u32));
+            let sc = Rc::clone(&support_calls);
+            *dry_win.imp().support_handler.borrow_mut() =
+                Some(Rc::new(move |_| sc.set(sc.get() + 1)));
+
+            dry_win.handle_worker_event(WorkerEvent::Finished { ok: true });
+            let dry_page = finished_page(&dry_win);
+            assert!(!dry_page.reboot_allowed());
+            let dry_reboot = dry_page.reboot_button();
+            assert!(!widget_visible(dry_reboot.upcast_ref()));
+            assert!(!widget_sensitive(dry_reboot.upcast_ref()));
+            dry_reboot.set_visible(true);
+            dry_reboot.set_sensitive(true);
+            dry_reboot.emit_clicked();
+            assert_eq!(restart_calls.get(), 0);
+
+            dry_win.handle_worker_event(WorkerEvent::Failed {
+                title: "Dry Run Failed".into(),
+                details: "details".into(),
+            });
+            let dry_support = dry_page.support_button();
+            assert!(!widget_visible(dry_support.upcast_ref()));
+            assert!(!widget_sensitive(dry_support.upcast_ref()));
+            dry_support.set_visible(true);
+            dry_support.set_sensitive(true);
+            dry_support.emit_clicked();
+            assert_eq!(support_calls.get(), 0);
+
+            let live_win = InstallerWindow::new(app, test_state(false));
+            let live_restart_calls = Rc::new(Cell::new(0u32));
+            let lrc = Rc::clone(&live_restart_calls);
+            *live_win.imp().restart_handler.borrow_mut() =
+                Some(Rc::new(move || lrc.set(lrc.get() + 1)));
+            let live_support_calls = Rc::new(Cell::new(0u32));
+            let lsc = Rc::clone(&live_support_calls);
+            *live_win.imp().support_handler.borrow_mut() =
+                Some(Rc::new(move |_| lsc.set(lsc.get() + 1)));
+
+            let live_page = finished_page(&live_win);
+            let live_reboot = live_page.reboot_button();
+            assert!(!live_page.reboot_allowed());
+            assert!(!widget_visible(live_reboot.upcast_ref()));
+            assert!(!widget_sensitive(live_reboot.upcast_ref()));
+            live_reboot.set_visible(true);
+            live_reboot.set_sensitive(true);
+            live_reboot.emit_clicked();
+            assert_eq!(live_restart_calls.get(), 0);
+
+            live_win.handle_worker_event(WorkerEvent::Failed {
+                title: "Install Failed".into(),
+                details: "details".into(),
+            });
+            assert!(!live_page.reboot_allowed());
+            live_reboot.emit_clicked();
+            assert_eq!(live_restart_calls.get(), 0);
+
+            live_win.handle_worker_event(WorkerEvent::Finished { ok: false });
+            assert!(!live_page.reboot_allowed());
+            live_reboot.emit_clicked();
+            assert_eq!(live_restart_calls.get(), 0);
+
+            live_win.handle_worker_event(WorkerEvent::Finished { ok: true });
+            assert!(live_page.reboot_allowed());
+            assert!(widget_visible(live_reboot.upcast_ref()));
+            assert!(widget_sensitive(live_reboot.upcast_ref()));
+            live_reboot.emit_clicked();
+            assert_eq!(live_restart_calls.get(), 1);
+
+            live_win.handle_worker_event(WorkerEvent::Failed {
+                title: "Install Failed".into(),
+                details: "details".into(),
+            });
+            let live_support = live_page.support_button();
+            assert!(widget_visible(live_support.upcast_ref()));
+            assert!(widget_sensitive(live_support.upcast_ref()));
+            live_support.emit_clicked();
+            assert_eq!(live_support_calls.get(), 1);
+
+            completed_c.set(true);
+            app.quit();
+        });
+
+        let timeout_app = app.clone();
+        glib::timeout_add_local_once(Duration::from_secs(10), move || {
+            timeout_app.quit();
+        });
+        app.run_with_args(&["parch-installer-dry-run-test"]);
+        assert!(completed.get(), "headless window test did not complete");
+    }
 }

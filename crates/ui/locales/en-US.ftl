@@ -1,3 +1,6 @@
+### language-name: English
+### language-direction: ltr
+
 system-installer = System Installer
 sidebar-steps-heading = Installation Steps
 dry-run-badge = Dry-Run Mode (Safe Preview)
@@ -352,3 +355,32 @@ step-a11y-current = Current step { $num }: { $title }
 step-a11y-upcoming = Upcoming step { $num }: { $title }
 err-welcome-requirements = System requirements check failed: { $items }.
 err-worker-disconnected = Privileged worker exited unexpectedly without sending completion status.
+
+part-raid-enable-title = Use RAID (mdadm or Native Btrfs)
+part-raid-enable-sub = Combine disks with mdadm RAID (0/1/5/6/10) or native Btrfs RAID1 mirroring.
+part-raid-backend-title = RAID Backend
+part-raid-backend-mdadm = mdadm Software RAID (RAID 0/1/5/6/10)
+part-raid-backend-btrfs = Native Btrfs RAID1 (2-disk mirror, data + metadata)
+part-raid-native-profile-title = Native Btrfs RAID Profile
+part-raid-native-profile-sub = RAID1 data and metadata mirrored across exactly two disks.
+part-raid-native-restrictions-title = Native Btrfs RAID1 Restrictions
+part-raid-native-restrictions-sub = Requires Erase Disk on UEFI with exactly two disks, Btrfs, and no swap or hibernation, encryption, LVM, or separate /home. A 1 GiB /boot and an EFI partition are reserved on each disk.
+part-raid-notice-title = Native Btrfs RAID1 Notice
+part-raid-notice-changed = Native Btrfs RAID1 requires compatible settings and adjusted: { $changes }
+part-raid-notice-changed-fs = Filesystem switched to Btrfs.
+part-raid-notice-changed-swap = Swap switched to No Swap.
+part-raid-notice-blocked = Native Btrfs RAID1 was not selected because: { $reasons }. Resolve these incompatibilities and select it again.
+part-raid-blocker-not-erase = only Erase Disk mode is supported
+part-raid-blocker-legacy-bios = UEFI firmware is required (Legacy BIOS is not supported)
+part-raid-blocker-two-disks = at least two eligible non-live disks are required
+part-raid-blocker-disk-count = exactly two disks must be selected
+part-raid-blocker-encrypt = encryption (LUKS2) must be disabled
+part-raid-blocker-lvm = LVM must be disabled
+part-raid-blocker-separate-home = separate /home must be disabled
+part-raid-preview-btrfs = Wipes { $disks }: { $efi } MiB FAT32 ESP + 1.0 GiB /boot on each disk -> Native Btrfs RAID1 (data + metadata mirrored) | ~{ $usable } usable -> Btrfs
+part-raid-native-need-two = Native Btrfs RAID1 requires exactly two selected disks (currently { $count }).
+part-raid-native-invalid = Native Btrfs RAID1 configuration is invalid: { $err }
+summary-extra-raid-btrfs = { " " }+ Native Btrfs RAID1 (data + metadata mirrored; erases both disks: { $disks })
+summary-extra-raid-mdadm = { " " }+ mdadm RAID: { $level } (erases disks: { $disks })
+summary-btrfs-raid-target = Native Btrfs RAID1 (erases { $disks })
+summary-mdadm-raid-target = mdadm RAID ({ $disks })

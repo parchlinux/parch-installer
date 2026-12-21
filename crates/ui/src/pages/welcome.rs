@@ -2,7 +2,9 @@ use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 use libadwaita::subclass::prelude::*;
+use std::cell::Cell;
 use std::path::Path;
+use std::rc::Rc;
 use toml::Value;
 
 use crate::{format_gib, set_a11y_label};
@@ -41,6 +43,7 @@ mod imp {
 
         pub dynamic_rows: RefCell<Vec<adw::ActionRow>>,
         pub lang_callback: RefCell<Option<super::LangCallback>>,
+        pub dry_run: Rc<Cell<bool>>,
     }
 
     #[glib::object_subclass]
@@ -69,10 +72,23 @@ glib::wrapper! {
         @implements gtk4::Accessible, gtk4::Buildable, gtk4::ConstraintTarget;
 }
 
+fn support_link_propagation(dry_run: bool) -> glib::Propagation {
+    if dry_run {
+        glib::Propagation::Stop
+    } else {
+        glib::Propagation::Proceed
+    }
+}
+
 impl WelcomePage {
     pub fn new(branding: &DistroBranding) -> Self {
+        Self::new_with_dry_run(branding, false)
+    }
+
+    pub fn new_with_dry_run(branding: &DistroBranding, dry_run: bool) -> Self {
         let obj: Self = glib::Object::new();
         let imp = obj.imp();
+        imp.dry_run.set(dry_run);
 
         obj.load_logo(branding);
         set_a11y_label(
@@ -81,6 +97,10 @@ impl WelcomePage {
             None,
         );
         imp.support_btn.set_uri(&branding.support_url);
+        imp.support_btn.set_sensitive(!dry_run);
+        let dry_run_flag = Rc::clone(&imp.dry_run);
+        imp.support_btn
+            .connect_activate_link(move |_| support_link_propagation(dry_run_flag.get()));
         obj.apply_translations(branding);
         obj
     }
@@ -109,7 +129,7 @@ impl WelcomePage {
         imp.subtitle_label.set_text(&subtitle);
 
         let active_code = crate::current_language();
-        let active_label = crate::SUPPORTED_LANGUAGES
+        let active_label = crate::supported_languages()
             .iter()
             .find(|l| l.code == active_code)
             .map(|l| l.native_name)
@@ -140,7 +160,7 @@ impl WelcomePage {
             .margin_start(6)
             .margin_end(6)
             .build();
-        for lang in crate::SUPPORTED_LANGUAGES {
+        for lang in crate::supported_languages() {
             let row = gtk4::Box::builder()
                 .orientation(gtk4::Orientation::Horizontal)
                 .spacing(8)
@@ -310,5 +330,16 @@ impl WelcomePage {
             imp.checks_group.add(&row);
             old_rows.push(row);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dry_run_stops_support_link_activation_signal() {
+        assert_eq!(support_link_propagation(true), glib::Propagation::Stop);
+        assert_eq!(support_link_propagation(false), glib::Propagation::Proceed);
     }
 }

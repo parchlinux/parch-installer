@@ -68,16 +68,16 @@ pub fn render_fstab(prepared: &PreparedTarget, dry_run: bool) -> String {
 
     let root_uuid = blkid_uuid(&prepared.root_partition, dry_run);
     if prepared.filesystem == FilesystemType::Btrfs && !prepared.btrfs_subvolumes.is_empty() {
-        let mut sorted = prepared.btrfs_subvolumes.clone();
-        sorted.sort_by_key(|(mp, _)| {
-            let t = mp.trim_matches('/');
+        let mut sorted: Vec<_> = prepared.btrfs_subvolumes.iter().collect();
+        sorted.sort_by_key(|entry| {
+            let t = entry.0.trim_matches('/');
             if t.is_empty() {
                 0
             } else {
                 t.split('/').count()
             }
         });
-        for (mp, sub) in &sorted {
+        for (mp, sub) in sorted {
             let opts = if mp == "/swap" {
                 "noatime"
             } else {

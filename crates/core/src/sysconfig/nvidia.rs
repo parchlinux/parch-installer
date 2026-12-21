@@ -179,10 +179,10 @@ pub fn configure_nvidia(
     if res.code != 0 && !ctx.dry_run {
         let mut recovered = false;
         if install_pkgs.iter().any(|p| p.starts_with("lib32-")) {
-            let core_pkgs: Vec<String> = install_pkgs
+            let core_pkgs: Vec<&str> = install_pkgs
                 .iter()
                 .filter(|p| !p.starts_with("lib32-"))
-                .cloned()
+                .map(String::as_str)
                 .collect();
             if !core_pkgs.is_empty() {
                 ctx.log(&format!(
@@ -190,8 +190,7 @@ pub fn configure_nvidia(
                     core_pkgs.join(" ")
                 ));
                 let mut retry_cmd = vec!["pacman", "-S", "--noconfirm", "--needed"];
-                let retry_refs: Vec<&str> = core_pkgs.iter().map(String::as_str).collect();
-                retry_cmd.extend(retry_refs);
+                retry_cmd.extend(core_pkgs);
                 recovered = chroot_run_with_retry(ctx, &retry_cmd, retries, false)
                     .map(|o| o.code == 0)
                     .unwrap_or(false);

@@ -97,13 +97,28 @@ fn inspect_user_home(
 }
 
 pub fn scan_migration_candidates(disks: &[DiskInfo]) -> Vec<MigrationCandidate> {
+    scan_migration_candidates_with_mode(disks, false)
+}
+
+/// Read-only variant used by dry-run paths: inspects only already-mounted
+/// partitions and never creates temp directories or mounts/unmounts devices.
+pub fn scan_migration_candidates_read_only(disks: &[DiskInfo]) -> Vec<MigrationCandidate> {
+    scan_migration_candidates_with_mode(disks, true)
+}
+
+fn scan_migration_candidates_with_mode(
+    disks: &[DiskInfo],
+    read_only: bool,
+) -> Vec<MigrationCandidate> {
     if !nix::unistd::geteuid().is_root() {
         return Vec::new();
     }
 
     let mut candidates = Vec::new();
     let temp_root = Path::new("/tmp/parch-installer-scan");
-    let _ = fs::create_dir_all(temp_root);
+    if !read_only {
+        let _ = fs::create_dir_all(temp_root);
+    }
 
     for disk in disks {
         if disk.is_live_media {
@@ -118,6 +133,9 @@ pub fn scan_migration_candidates(disks: &[DiskInfo]) -> Vec<MigrationCandidate> 
             let mut mounted_here = false;
             let mount_path = if !part.mountpoint.is_empty() {
                 PathBuf::from(&part.mountpoint)
+            } else if read_only {
+                // Skip unmounted partitions instead of creating temp mountpoints or mounting them.
+                continue;
             } else {
                 let p = temp_root.join(&part.name);
                 let _ = fs::create_dir_all(&p);
@@ -305,6 +323,17 @@ pub fn measure_refresh_home_data_bytes(home_root: &Path) -> u64 {
 }
 
 pub fn probe_refresh_home(root_partition: &str) -> RefreshHomeProbe {
+    probe_refresh_home_with_mode(root_partition, false)
+}
+
+/// Read-only variant used by dry-run paths: never creates temporary mountpoints,
+/// mounts, or unmounts filesystems. It can only inspect an already-mounted
+/// non-Btrfs partition.
+pub fn probe_refresh_home_read_only(root_partition: &str) -> RefreshHomeProbe {
+    probe_refresh_home_with_mode(root_partition, true)
+}
+
+fn probe_refresh_home_with_mode(root_partition: &str, read_only: bool) -> RefreshHomeProbe {
     let mut res = RefreshHomeProbe {
         root_partition: root_partition.to_string(),
         ..Default::default()
@@ -318,9 +347,12 @@ pub fn probe_refresh_home(root_partition: &str) -> RefreshHomeProbe {
     let fs_type = if !lsblk_fs.trim().is_empty() {
         lsblk_fs.trim().to_lowercase()
     } else {
-        run_cmd_stdout("blkid", &["-o", "value", "-s", "TYPE", root_partition])
-            .trim()
-            .to_lowercase()
+        let mut args = vec!["-o", "value", "-s", "TYPE"];
+        if read_only {
+            args.extend(["-c", "/dev/null"]);
+        }
+        args.push(root_partition);
+        run_cmd_stdout("blkid", &args).trim().to_lowercase()
     };
     res.root_fs = fs_type.clone();
     res.root_total_bytes = run_cmd_stdout("lsblk", &["-d", "-b", "-no", "SIZE", root_partition])
@@ -365,6 +397,11 @@ pub fn probe_refresh_home(root_partition: &str) -> RefreshHomeProbe {
     ));
     let (mount_root, mounted_here) = if !need_temp_mount {
         (PathBuf::from(existing_mnt), false)
+    } else if read_only {
+        res.error = format!(
+            "Read-only probe: {root_partition} requires a temporary mount to inspect its top-level filesystem; skipping mount."
+        );
+        return res;
     } else {
         if fs::create_dir_all(&tmp_mnt).is_err() {
             res.error = format!("Could not prepare temporary mountpoint for {root_partition}.");
@@ -394,7 +431,7 @@ pub fn probe_refresh_home(root_partition: &str) -> RefreshHomeProbe {
             res.error = format!("Could not mount {root_partition} read-only to inspect /home.");
             return res;
         }
-        (tmp_mnt.clone(), true)
+        (tmp_mnt, true)
     };
 
     if fs_type == "btrfs" {

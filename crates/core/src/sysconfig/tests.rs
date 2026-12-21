@@ -209,12 +209,13 @@ fn test_configured_plymouth_packages_and_theme_resolution() {
         Some("parch-waves")
     );
 
-    let custom_cfg: Value = r#"
+    let custom_cfg: Value = toml::from_str(
+        r#"
             [parch]
             plymouth_packages = ["parch-plymouth-custom"]
             plymouth_theme = "missing"
-        "#
-    .parse()
+        "#,
+    )
     .expect("test operation failed");
     fs::create_dir_all(themes.join("parch-custom")).expect("test operation failed");
     let custom_pkgs = configured_plymouth_packages(&custom_cfg);
@@ -272,9 +273,8 @@ fn test_configure_target_plymouth_writes_theme_and_respects_disable() {
     assert!(ply_conf.contains("ShowDelay=0"));
     assert!(!ply_conf.contains("Theme=spinner"));
 
-    let disabled_cfg: Value = "[parch]\nplymouth_enabled = false\n"
-        .parse()
-        .expect("test operation failed");
+    let disabled_cfg: Value =
+        toml::from_str("[parch]\nplymouth_enabled = false\n").expect("test operation failed");
     assert!(
         !configure_target_plymouth(&req, &probe, &disabled_cfg, &ctx)
             .expect("test operation failed")
@@ -706,4 +706,193 @@ fn test_mkinitcpio_trailing_comment_and_keymap_ordering() {
         kb_pos < enc_pos && km_pos < enc_pos,
         "keyboard and keymap must precede encrypt: {rendered}"
     );
+}
+
+#[test]
+fn test_raid_backend_contract_defaults_and_serde() {
+    assert_eq!(
+        crate::model::RaidBackend::default(),
+        crate::model::RaidBackend::Mdadm
+    );
+    assert_eq!(
+        crate::model::StoragePlan::default().raid_backend,
+        crate::model::RaidBackend::Mdadm
+    );
+    assert_eq!(
+        serde_json::to_string(&crate::model::RaidBackend::Mdadm).expect("serialize mdadm"),
+        "\"mdadm\""
+    );
+    assert_eq!(
+        serde_json::to_string(&crate::model::RaidBackend::Btrfs).expect("serialize btrfs"),
+        "\"btrfs\""
+    );
+    let legacy: crate::model::StoragePlan =
+        serde_json::from_str(r#"{"mode":"erase"}"#).expect("deserialize legacy plan");
+    assert_eq!(legacy.raid_backend, crate::model::RaidBackend::Mdadm);
+    let native = crate::model::StoragePlan {
+        mode: crate::model::PartitionMode::Erase,
+        raid_backend: crate::model::RaidBackend::Btrfs,
+        ..Default::default()
+    };
+    let round_trip: crate::model::StoragePlan =
+        serde_json::from_str(&serde_json::to_string(&native).expect("serialize native plan"))
+            .expect("deserialize native plan");
+    assert_eq!(round_trip.raid_backend, crate::model::RaidBackend::Btrfs);
+    assert_eq!(round_trip.raid_level, crate::model::RaidLevel::None);
+}
+
+#[test]
+fn test_render_mkinitcpio_conf_native_btrfs_raid() {
+    use super::bootloader::render_mkinitcpio_conf_with_btrfs;
+
+    // udev/systemd discover multi-device Btrfs members via udev rules; only the module is explicit.
+    let raw_udev =
+        "MODULES=()\nHOOKS=(base udev autodetect modconf block filesystems keyboard fsck)\n";
+    let udev_rendered = render_mkinitcpio_conf_with_btrfs(raw_udev, &[], &[], false, true);
+    assert!(
+        udev_rendered.contains("MODULES=(btrfs)\n"),
+        "native Btrfs must add btrfs module: {udev_rendered}"
+    );
+    assert!(
+        udev_rendered
+            .contains("HOOKS=(base udev autodetect modconf block filesystems keyboard fsck)\n"),
+        "udev hook must remain unchanged without duplicate btrfs hook: {udev_rendered}"
+    );
+    assert!(
+        !udev_rendered.contains("btrfs filesystems") && !udev_rendered.contains("btrfs autodetect"),
+        "udev present should not add btrfs hook: {udev_rendered}"
+    );
+
+    let raw_systemd =
+        "MODULES=(btrfs)\nHOOKS=(base systemd autodetect modconf block filesystems keyboard fsck)\n";
+    let systemd_rendered = render_mkinitcpio_conf_with_btrfs(raw_systemd, &[], &[], false, true);
+    assert!(
+        systemd_rendered.contains("MODULES=(btrfs)\n"),
+        "existing btrfs module must not be duplicated: {systemd_rendered}"
+    );
+    assert!(
+        systemd_rendered
+            .contains("HOOKS=(base systemd autodetect modconf block filesystems keyboard fsck)\n"),
+        "systemd hook must remain unchanged without duplicate btrfs hook: {systemd_rendered}"
+    );
+
+    let raw_no_udev =
+        "MODULES=()\nHOOKS=(base autodetect modconf block filesystems keyboard fsck)\n";
+    let no_udev_rendered = render_mkinitcpio_conf_with_btrfs(raw_no_udev, &[], &[], false, true);
+    assert!(
+        no_udev_rendered.contains("MODULES=(btrfs)\n"),
+        "native Btrfs must add btrfs module: {no_udev_rendered}"
+    );
+    assert!(
+        no_udev_rendered
+            .contains("HOOKS=(base autodetect modconf block btrfs filesystems keyboard fsck)\n"),
+        "btrfs hook must precede filesystems without udev/systemd: {no_udev_rendered}"
+    );
+
+    let raw_misordered = "MODULES=()\nHOOKS=(base autodetect block filesystems btrfs keyboard)\n";
+    let misordered = render_mkinitcpio_conf_with_btrfs(raw_misordered, &[], &[], false, true);
+    assert!(
+        misordered.contains("HOOKS=(base autodetect block btrfs filesystems keyboard)\n"),
+        "existing btrfs hook must be moved before filesystems: {misordered}"
+    );
+
+    let raw_no_modules = "HOOKS=(base autodetect block filesystems)\n";
+    let appended = render_mkinitcpio_conf_with_btrfs(raw_no_modules, &[], &[], false, true);
+    assert!(
+        appended.contains("MODULES=(btrfs)\n") && appended.contains("btrfs filesystems"),
+        "native Btrfs must add module even when MODULES line is absent: {appended}"
+    );
+
+    // Non-native targets keep prior rendering behavior (no btrfs module or hook injected).
+    let unchanged = render_mkinitcpio_conf_with_btrfs(raw_udev, &[], &[], false, false);
+    assert_eq!(unchanged, raw_udev);
+    let unchanged_no_udev = render_mkinitcpio_conf_with_btrfs(raw_no_udev, &[], &[], false, false);
+    assert_eq!(unchanged_no_udev, raw_no_udev);
+}
+
+#[test]
+fn test_native_btrfs_raid_bootloader_dry_run_uses_normal_uefi_and_secondary_copy() {
+    let cfg = crate::config::load_config(None).expect("test operation failed");
+    let nv = NvidiaMeta::default();
+    let probe = SystemProbe {
+        is_uefi: true,
+        ..Default::default()
+    };
+    let prepared = PreparedTarget {
+        root_partition: "/dev/vda2".into(),
+        boot_partition: "/dev/vda3".into(),
+        efi_partition: "/dev/vda1".into(),
+        filesystem: crate::model::FilesystemType::Btrfs,
+        btrfs_subvolumes: vec![("/".into(), "@".into())],
+        btrfs_raid_members: vec!["/dev/vda2".into(), "/dev/vdb2".into()],
+        secondary_boot_partitions: vec!["/dev/vdb3".into()],
+        secondary_efi_partitions: vec!["/dev/vdb1".into()],
+        ..Default::default()
+    };
+
+    for (bootloader, expect_grub, expect_refind) in [
+        (BootloaderBackend::Grub, true, false),
+        (BootloaderBackend::Refind, false, true),
+    ] {
+        let mut req = InstallRequest::default();
+        req.parch.bootloader = bootloader;
+        req.storage.mode = crate::model::PartitionMode::Erase;
+        req.storage.raid_enabled = true;
+        req.storage.raid_backend = crate::model::RaidBackend::Btrfs;
+        req.storage.raid_level = crate::model::RaidLevel::Raid1;
+        req.storage.raid_disks = vec!["/dev/vda".into(), "/dev/vdb".into()];
+
+        let logs = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let logs_c = std::sync::Arc::clone(&logs);
+        let ctx = MountContext::new(
+            std::path::PathBuf::from("/mnt/dry-native-btrfs-raid"),
+            true,
+            move |line| {
+                if let Ok(mut g) = logs_c.lock() {
+                    g.push(line.to_string());
+                }
+            },
+        );
+        configure_mkinitcpio_and_bootloader(&req, &probe, &prepared, &cfg, &nv, &ctx)
+            .expect("native btrfs dry-run");
+        let joined = logs.lock().expect("test operation failed").join("\n");
+
+        assert!(
+            joined.contains("Native Btrfs RAID1"),
+            "expected native Btrfs dry-run note: {joined}"
+        );
+        assert!(
+            joined.contains(
+                "Would mirror /boot contents to secondary RAID /boot partition /dev/vdb3"
+            ),
+            "expected existing secondary /boot mirror path: {joined}"
+        );
+        assert!(
+            joined.contains(
+                "Would clone ESP contents from /boot/efi to secondary RAID ESP /dev/vdb1"
+            ),
+            "expected existing secondary ESP copy path: {joined}"
+        );
+        assert!(
+            !joined.contains("mdadm_udev")
+                && !joined.contains("mdmonitor")
+                && !joined.contains("mdraid1x"),
+            "native Btrfs must not enable mdadm integration: {joined}"
+        );
+        if expect_grub {
+            assert!(
+                joined.contains(
+                    "grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=Parch --recheck"
+                ),
+                "expected normal UEFI GRUB install: {joined}"
+            );
+        }
+        if expect_refind {
+            assert!(
+                joined.contains("refind-install --yes")
+                    && joined.contains("Would write /boot/refind_linux.conf"),
+                "expected normal UEFI rEFInd install and ESP config: {joined}"
+            );
+        }
+    }
 }

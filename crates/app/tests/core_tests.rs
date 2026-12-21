@@ -1,6 +1,3 @@
-#![forbid(unsafe_code)]
-#![deny(clippy::unwrap_used)]
-
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::fs;
@@ -16,6 +13,7 @@ use parch_installer_core::model::{
     PartitionInfo, PartitionMode, PartitionOpKind, PartitionOperation, RefreshHomeMigration,
     StoragePlan, SwapMode, SystemProbe, WorkerEvent,
 };
+use parch_installer_core::plugins::{load_script_plugin, run_plugin_validate};
 use parch_installer_core::probe::classify_nvidia_device_id;
 
 struct TempDir {
@@ -289,12 +287,28 @@ supports_dry_run = true
     )
     .expect("test operation failed");
     let apply_p = pdir.join("apply.sh");
+    let apply_marker = tmp.path.join("custom_addon_apply_ran");
     fs::write(
         &apply_p,
-        "#!/usr/bin/env bash\necho \"CUSTOM_PLUGIN_APPLIED user=$PARCH_USERNAME dry=$PARCH_DRY_RUN\"\n",
+        format!(
+            "#!/usr/bin/env bash\nprintf '%s\\n' \"CUSTOM_PLUGIN_APPLIED user=$PARCH_USERNAME dry=$PARCH_DRY_RUN\" | tee {:?}\n",
+            apply_marker
+        ),
     )
     .expect("test operation failed");
     fs::set_permissions(&apply_p, fs::Permissions::from_mode(0o755))
+        .expect("test operation failed");
+    let validate_p = pdir.join("validate.sh");
+    let validate_marker = tmp.path.join("custom_addon_validate_ran");
+    fs::write(
+        &validate_p,
+        format!(
+            "#!/usr/bin/env bash\nprintf '%s\\n' \"CUSTOM_PLUGIN_VALIDATED\" > {:?}\n",
+            validate_marker
+        ),
+    )
+    .expect("test operation failed");
+    fs::set_permissions(&validate_p, fs::Permissions::from_mode(0o755))
         .expect("test operation failed");
 
     let cfg = load_config(Some(&tmp.path)).expect("test operation failed");
@@ -370,10 +384,22 @@ supports_dry_run = true
     assert!(joined.contains("mount /dev/sda2 /mnt/dry-plugins/boot"));
     assert!(joined.contains("pacman -Rns --noconfirm unwanted-pkg"));
     assert!(joined.contains("Would remove /home/parchuser/.obsolete"));
-    assert!(joined.contains("CUSTOM_PLUGIN_APPLIED user=parchuser dry=1"));
+    assert!(
+        !apply_marker.exists(),
+        "apply.sh must not run in dry-run even when supports_dry_run = true"
+    );
+    assert!(
+        !joined.contains("CUSTOM_PLUGIN_APPLIED"),
+        "dry-run must not execute or emit output from script plugin apply hooks"
+    );
+    assert!(
+        joined.contains("[dry-run] Would run script plugin 'custom_addon'")
+            && joined.contains("disabled in dry-run"),
+        "dry-run must log a clear script plugin skip message"
+    );
     let plugin_off = joined
-        .find("CUSTOM_PLUGIN_APPLIED")
-        .expect("plugin log missing");
+        .find("[dry-run] Would run script plugin 'custom_addon'")
+        .expect("plugin skip log missing");
     let useradd_off = joined
         .find("useradd -m -G wheel")
         .expect("useradd log missing");
@@ -382,6 +408,15 @@ supports_dry_run = true
         "plugins must run before useradd so /etc/skel changes are copied to new user"
     );
     assert!(joined.contains("using in-kernel nouveau"));
+
+    let loaded = load_script_plugin("custom_addon", Some(&tmp.path))
+        .expect("test operation failed")
+        .expect("test operation failed");
+    run_plugin_validate(&loaded, &BTreeMap::new(), false, true).expect("test operation failed");
+    assert!(
+        !validate_marker.exists(),
+        "validate.sh must not run in dry-run even when supports_dry_run = true"
+    );
 }
 
 #[test]
@@ -484,7 +519,7 @@ fn test_gui_templates_and_dry_run_ipc() {
     app.run_with_args(&["parch-installer-test"]);
     assert_eq!(
         observed_title.borrow().as_deref(),
-        Some("Parch Linux Hyprland installation complete!")
+        Some("Dry-Run Mode (Safe Preview)")
     );
 }
 

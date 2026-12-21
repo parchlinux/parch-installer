@@ -683,10 +683,12 @@ pub fn apply_plugins_to_target(
         let Some(apply_script) = &loaded.apply_script else {
             continue;
         };
-        let answer = request.plugin_answers.get(pid).cloned().unwrap_or_default();
-        if ctx.dry_run && !loaded.manifest.supports_dry_run {
+        let answer = request.plugin_answers.get(pid);
+        if ctx.dry_run {
+            // Never execute arbitrary script plugin hooks in dry-run, even when the
+            // manifest opts in with `supports_dry_run = true` (accepted for compatibility).
             ctx.log(&format!(
-                "[dry-run] Would run script plugin '{pid}' ({})",
+                "[dry-run] Would run script plugin '{pid}' ({}); skipping because script plugin hooks are disabled in dry-run",
                 apply_script.display()
             ));
             continue;
@@ -716,7 +718,10 @@ pub fn apply_plugins_to_target(
             .with_context(|| format!("Failed to spawn {}", apply_script.display()))?;
 
         if let Some(mut stdin) = child.stdin.take() {
-            let payload = serde_json::to_string(&answer)?;
+            let payload = match answer {
+                Some(answer) => serde_json::to_string(answer)?,
+                None => "{}".to_string(),
+            };
             if let Err(e) = stdin.write_all(payload.as_bytes()) {
                 if e.kind() != std::io::ErrorKind::BrokenPipe {
                     return Err(e.into());
@@ -847,21 +852,20 @@ pub fn run_post_install_cleanup(cfg: &Value, ctx: &MountContext) -> Result<()> {
                 }
             }
         } else {
-            let installed: Vec<String> = remove_pkgs
+            let installed: Vec<&str> = remove_pkgs
                 .iter()
                 .map(|p| p.trim())
                 .filter(|p| !p.is_empty() && is_target_package_installed(ctx, p))
-                .map(str::to_string)
                 .collect();
             if !installed.is_empty() {
                 let mut batch_args = Vec::with_capacity(3 + installed.len());
                 batch_args.extend(["pacman", "-Rns", "--noconfirm"]);
-                batch_args.extend(installed.iter().map(String::as_str));
+                batch_args.extend(installed.iter().copied());
                 if chroot_run(ctx, &batch_args, None, false)
                     .map(|o| o.code != 0)
                     .unwrap_or(true)
                 {
-                    for pkg in &installed {
+                    for &pkg in &installed {
                         if let Err(err) =
                             chroot_run(ctx, &["pacman", "-Rns", "--noconfirm", pkg], None, true)
                         {

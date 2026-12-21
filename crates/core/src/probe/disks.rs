@@ -7,11 +7,14 @@ use super::gpu::run_cmd_stdout_any_status;
 use super::run_cmd_stdout;
 use crate::model::{is_extended_part_type, is_mbr_table, DiskInfo, PartitionInfo};
 
-fn check_smart_health(disk_path: &str) -> Option<bool> {
-    if !nix::unistd::geteuid().is_root() {
+fn check_smart_health(disk_path: &str, read_only: bool) -> Option<bool> {
+    if read_only || !nix::unistd::geteuid().is_root() {
+        // Strict read-only/dry-run skips SMART entirely: even health queries can
+        // spin up standby devices or change device power state.
         return None;
     }
-    // smartctl returns a non-zero exit bitmask when health fails while still emitting valid JSON.
+    // `smartctl -H` only requests stored SMART health status (read-only), and returns a
+    // non-zero exit bitmask when health fails while still emitting valid JSON.
     let out = run_cmd_stdout_any_status("smartctl", &["-H", "-j", disk_path]);
     if out.is_empty() {
         return None;
@@ -52,16 +55,20 @@ fn detect_live_boot_source_disk() -> Option<String> {
     Some(cur)
 }
 
-fn probe_min_shrink_and_hibernation(part: &mut PartitionInfo) {
+fn probe_min_shrink_and_hibernation(part: &mut PartitionInfo, read_only: bool) {
     if !nix::unistd::geteuid().is_root() {
         return;
     }
     let fs_lower = part.fs_type.to_lowercase();
     if fs_lower == "ntfs" || fs_lower == "ntfs3" {
-        let out = Command::new("ntfsresize")
-            .args(["--info", "-f", &part.path])
-            .output()
-            .ok();
+        // `--info --no-action` inspects metadata without resizing or modifying the volume.
+        let mut cmd = Command::new("ntfsresize");
+        if read_only {
+            cmd.args(["--info", "--no-action", "-f", &part.path]);
+        } else {
+            cmd.args(["--info", "-f", &part.path]);
+        }
+        let out = cmd.output().ok();
         if let Some(o) = out {
             let combined = format!(
                 "{}\n{}",
@@ -86,6 +93,7 @@ fn probe_min_shrink_and_hibernation(part: &mut PartitionInfo) {
             }
         }
     } else if matches!(fs_lower.as_str(), "ext4" | "ext3" | "ext2") {
+        // `resize2fs -P` only prints the estimated minimum size; it does not resize.
         let out = run_cmd_stdout("resize2fs", &["-P", &part.path]);
         for line in out.lines() {
             if let Some(idx) = line.rfind(':') {
@@ -106,6 +114,9 @@ fn probe_min_shrink_and_hibernation(part: &mut PartitionInfo) {
         .to_string();
         let (target_mnt, temp_mounted) = if !existing_mnt.is_empty() {
             (existing_mnt, false)
+        } else if read_only {
+            // Never create temp mountpoints or mount/umount in read-only mode.
+            return;
         } else {
             let tmp = PathBuf::from(format!("/tmp/parch-probe-btrfs-{}", std::process::id()));
             let tmp_s = tmp.to_string_lossy().to_string();
@@ -144,7 +155,7 @@ fn probe_min_shrink_and_hibernation(part: &mut PartitionInfo) {
     }
 }
 
-pub fn probe_disks() -> Vec<DiskInfo> {
+pub(crate) fn probe_disks_with_mode(read_only: bool) -> Vec<DiskInfo> {
     let out = run_cmd_stdout(
         "lsblk",
         &[
@@ -219,15 +230,11 @@ pub fn probe_disks() -> Vec<DiskInfo> {
                     .get("log-sec")
                     .and_then(JsonValue::as_u64)
                     .unwrap_or(log_sec);
-                let digits: String = cpath
-                    .chars()
-                    .rev()
-                    .take_while(|c| c.is_ascii_digit())
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .rev()
-                    .collect();
-                let num = digits.parse::<u32>().unwrap_or(0);
+                let num = cpath
+                    .rsplit(|c: char| !c.is_ascii_digit())
+                    .next()
+                    .and_then(|d| d.parse::<u32>().ok())
+                    .unwrap_or(0);
 
                 let fs_type = child
                     .get("fstype")
@@ -280,7 +287,7 @@ pub fn probe_disks() -> Vec<DiskInfo> {
                     estimated_min_bytes: None,
                     hibernated_ntfs: false,
                 };
-                probe_min_shrink_and_hibernation(&mut pinfo);
+                probe_min_shrink_and_hibernation(&mut pinfo, read_only);
                 partitions.push(pinfo);
             }
         }
@@ -323,12 +330,16 @@ pub fn probe_disks() -> Vec<DiskInfo> {
             partition_table,
             removable: dev.get("rm").and_then(JsonValue::as_bool).unwrap_or(false),
             is_live_media,
-            smart_healthy: check_smart_health(&path),
+            smart_healthy: check_smart_health(&path, read_only),
             partitions,
         });
     }
 
     disks
+}
+
+pub fn probe_disks() -> Vec<DiskInfo> {
+    probe_disks_with_mode(false)
 }
 
 /// Resolves real byte spans of MBR extended partitions (lsblk/sysfs reports them as 1024 bytes).

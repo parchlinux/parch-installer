@@ -1,21 +1,15 @@
 use eyre::Result;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use toml::Value;
 
-use super::{blkid_uuid, configured_btrfs_subvolumes, which_exists, MountContext, PreparedTarget};
-use crate::model::{FilesystemType, SwapMode};
+use super::super::{
+    configured_btrfs_subvolumes, ensure_clean_temp_mount, which_exists, MountContext,
+};
+use super::{FilesystemBackend, FilesystemCapabilities};
+use crate::model::SwapMode;
 
-pub(super) fn ensure_clean_temp_mount(ctx: &MountContext, mountpoint: &Path) -> Result<()> {
-    if !ctx.dry_run {
-        let mp_s = mountpoint.to_string_lossy().to_string();
-        let _ = ctx.run("umount", &[&mp_s], None, false);
-        fs::create_dir_all(mountpoint)?;
-    }
-    Ok(())
-}
-
-pub(super) fn delete_btrfs_subvolume_recursive(
+pub(in crate::disk) fn delete_btrfs_subvolume_recursive(
     ctx: &MountContext,
     top_mount: &Path,
     sub_rel: &str,
@@ -57,38 +51,39 @@ pub(super) fn delete_btrfs_subvolume_recursive(
     Ok(())
 }
 
-pub(super) fn format_and_mount_root(
+pub(in crate::disk) fn format(ctx: &MountContext, part_path: &str, label: &str) -> Result<()> {
+    let mut args = vec!["-f"];
+    let lbl = label.chars().take(255).collect::<String>();
+    if !lbl.is_empty() {
+        args.push("-L");
+        args.push(&lbl);
+    }
+    args.push(part_path);
+    ctx.run("mkfs.btrfs", &args, None, true)?;
+    Ok(())
+}
+
+pub(in crate::disk) fn format_and_mount_root(
     ctx: &mut MountContext,
     root_dev: &str,
-    fs_type: FilesystemType,
     cfg: &Value,
     swap_mode: SwapMode,
     format_root: bool,
     has_separate_home: bool,
 ) -> Result<Vec<(String, String)>> {
-    if fs_type == FilesystemType::Ext4 {
-        if format_root {
-            ctx.run(
-                "mkfs.ext4",
-                &["-F", "-L", "ParchRoot", root_dev],
-                None,
-                true,
-            )?;
-        }
-        let mp = ctx.target_root.clone();
-        ctx.mount(root_dev, &mp, None)?;
-        return Ok(Vec::new());
-    }
-
     if format_root {
-        ctx.run(
-            "mkfs.btrfs",
-            &["-f", "-L", "ParchRoot", root_dev],
-            None,
-            true,
-        )?;
+        format(ctx, root_dev, "ParchRoot")?;
     }
+    mount_root(ctx, root_dev, cfg, swap_mode, has_separate_home)
+}
 
+pub(in crate::disk) fn mount_root(
+    ctx: &mut MountContext,
+    root_dev: &str,
+    cfg: &Value,
+    swap_mode: SwapMode,
+    has_separate_home: bool,
+) -> Result<Vec<(String, String)>> {
     let mut subvols = configured_btrfs_subvolumes(cfg, swap_mode);
     if has_separate_home {
         subvols.retain(|(mp, _)| mp != "/home");
@@ -156,107 +151,129 @@ pub(super) fn format_and_mount_root(
     Ok(subvols)
 }
 
-pub(super) fn setup_swapfile(
-    ctx: &mut MountContext,
-    prepared: &mut PreparedTarget,
-    swap_mode: SwapMode,
-    swap_size_mib: u64,
-    total_ram_bytes: u64,
+pub(in crate::disk) fn resize(
+    ctx: &MountContext,
+    part_path: &str,
+    new_size_mib: u64,
+    grow: bool,
 ) -> Result<()> {
-    if !matches!(swap_mode, SwapMode::File | SwapMode::FileHibernate) {
-        return Ok(());
-    }
-
-    let ram_mib = (total_ram_bytes / (1024 * 1024)).max(2048);
-    let effective_mib = if swap_mode.is_hibernate() {
-        swap_size_mib.max(ram_mib)
+    let mnt = Path::new("/tmp/parch-btrfs-resize");
+    ensure_clean_temp_mount(ctx, mnt)?;
+    let mnt_s = mnt.to_string_lossy().to_string();
+    ctx.run(
+        "mount",
+        &["-o", "subvolid=5", part_path, &mnt_s],
+        None,
+        true,
+    )?;
+    let target_sz = if grow {
+        "max".to_string()
     } else {
-        swap_size_mib
+        let target_mib = new_size_mib.saturating_sub(2).max(1);
+        format!("{target_mib}m")
     };
-    if effective_mib == 0 {
-        return Ok(());
+    let res = ctx.run(
+        "btrfs",
+        &["filesystem", "resize", &target_sz, &mnt_s],
+        None,
+        true,
+    );
+    let _ = ctx.run("umount", &[&mnt_s], None, false);
+    res?;
+    Ok(())
+}
+
+pub(in crate::disk) fn swapfile_target(ctx: &MountContext) -> Result<(PathBuf, String)> {
+    let dir = ctx.target_root.join("swap");
+    if !ctx.dry_run {
+        fs::create_dir_all(&dir)?;
     }
+    Ok((dir.join("swapfile"), "/swap/swapfile".to_string()))
+}
 
-    let (swapfile, target_rel) = if prepared.filesystem == FilesystemType::Btrfs {
-        let dir = ctx.target_root.join("swap");
-        if !ctx.dry_run {
-            fs::create_dir_all(&dir)?;
-        }
-        (dir.join("swapfile"), "/swap/swapfile".to_string())
-    } else {
-        (ctx.target_root.join("swapfile"), "/swapfile".to_string())
-    };
-    let sf_str = swapfile.to_string_lossy().to_string();
-    let sz_m = format!("{effective_mib}m");
-
-    if prepared.filesystem == FilesystemType::Btrfs && which_exists("btrfs") {
+pub(in crate::disk) fn create_swapfile(
+    ctx: &MountContext,
+    swapfile: &str,
+    effective_mib: u64,
+    size_arg: &str,
+) -> Result<()> {
+    if which_exists("btrfs") {
         ctx.run(
             "btrfs",
             &[
                 "filesystem",
                 "mkswapfile",
                 "--size",
-                &sz_m,
+                size_arg,
                 "--uuid",
                 "clear",
-                &sf_str,
+                swapfile,
             ],
             None,
             true,
         )?;
     } else {
-        if prepared.filesystem == FilesystemType::Btrfs {
-            let _ = ctx.run("truncate", &["-s", "0", &sf_str], None, false);
-            let _ = ctx.run("chattr", &["+C", &sf_str], None, false);
-        }
-        let of_arg = format!("of={sf_str}");
-        let count_arg = format!("count={effective_mib}");
-        ctx.run(
-            "dd",
-            &["if=/dev/zero", &of_arg, "bs=1M", &count_arg, "status=none"],
-            None,
-            true,
-        )?;
-        ctx.run("chmod", &["600", &sf_str], None, true)?;
-        ctx.run("mkswap", &[&sf_str], None, true)?;
+        let _ = ctx.run("truncate", &["-s", "0", swapfile], None, false);
+        let _ = ctx.run("chattr", &["+C", swapfile], None, false);
+        super::swap::write_plain_swapfile(ctx, swapfile, effective_mib)?;
     }
-
-    let _ = ctx.run("swapon", &[&sf_str], None, false);
-    ctx.track_swap(&sf_str);
-    prepared.swapfile_path = target_rel;
-
-    if swap_mode.is_hibernate() {
-        let root_uuid = blkid_uuid(&prepared.root_partition, ctx.dry_run);
-        if ctx.dry_run {
-            prepared.resume_uuid = root_uuid;
-            prepared.resume_offset = "0".to_string();
-        } else if prepared.filesystem == FilesystemType::Btrfs {
-            let out = ctx.run(
-                "btrfs",
-                &["inspect-internal", "map-swapfile", "-r", &sf_str],
-                None,
-                false,
-            )?;
-            let off = out.stdout.trim();
-            if out.code == 0 && !off.is_empty() && off.chars().all(|c| c.is_ascii_digit()) {
-                prepared.resume_uuid = root_uuid;
-                prepared.resume_offset = off.to_string();
-            }
-        } else {
-            let out = ctx.run("filefrag", &["-v", &sf_str], None, false)?;
-            for line in out.stdout.lines() {
-                let cols: Vec<&str> = line.split_whitespace().collect();
-                if cols.len() >= 4 && cols[0].starts_with("0:") {
-                    let off = cols[3].trim_end_matches('.');
-                    if !off.is_empty() && off.chars().all(|c| c.is_ascii_digit()) {
-                        prepared.resume_uuid = root_uuid;
-                        prepared.resume_offset = off.to_string();
-                    }
-                    break;
-                }
-            }
-        }
-    }
-
     Ok(())
+}
+
+pub(in crate::disk) fn hibernate_resume_offset(
+    ctx: &MountContext,
+    swapfile: &str,
+) -> Result<Option<String>> {
+    let out = ctx.run(
+        "btrfs",
+        &["inspect-internal", "map-swapfile", "-r", swapfile],
+        None,
+        false,
+    )?;
+    let off = out.stdout.trim();
+    if out.code == 0 && !off.is_empty() && off.chars().all(|c| c.is_ascii_digit()) {
+        Ok(Some(off.to_string()))
+    } else {
+        Ok(None)
+    }
+}
+
+pub(super) struct Backend;
+
+pub(super) static BACKEND: Backend = Backend;
+
+impl FilesystemBackend for Backend {
+    fn id(&self) -> &'static str {
+        "btrfs"
+    }
+
+    fn format_aliases(&self) -> &'static [&'static str] {
+        &["btrfs"]
+    }
+
+    fn resize_aliases(&self) -> &'static [&'static str] {
+        &["btrfs"]
+    }
+
+    fn capabilities(&self) -> FilesystemCapabilities {
+        FilesystemCapabilities {
+            format: true,
+            resize_grow: true,
+            resize_shrink: true,
+        }
+    }
+
+    fn format(&self, ctx: &MountContext, part_path: &str, label: &str) -> Result<()> {
+        self::format(ctx, part_path, label)
+    }
+
+    fn resize(
+        &self,
+        ctx: &MountContext,
+        part_path: &str,
+        new_size_mib: u64,
+        grow: bool,
+    ) -> Result<()> {
+        self::resize(ctx, part_path, new_size_mib, grow)
+    }
 }

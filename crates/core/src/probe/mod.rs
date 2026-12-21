@@ -1,19 +1,23 @@
 mod disks;
 mod gpu;
-mod lvm_raid;
+mod lvm;
+mod mdadm;
 mod migration;
 #[cfg(test)]
 mod tests;
 
 use disks::detect_windows_installed;
 pub use disks::probe_disks;
+pub(crate) use disks::probe_disks_with_mode;
 pub(super) use gpu::run_cmd_stdout;
 pub use gpu::{classify_nvidia_device_id, is_pci_display_class, probe_gpus};
-pub use lvm_raid::{probe_lvm, probe_raid_arrays};
+pub use lvm::probe_lvm;
+pub(crate) use lvm::probe_lvm_with_mode;
+pub use mdadm::probe_raid_arrays;
 pub use migration::{
     detect_refresh_home_subpath, measure_refresh_home_data_bytes, migration_folder_names,
-    probe_refresh_home, recommended_home_partition_bytes, scan_migration_candidates,
-    MIN_SPLIT_REFRESH_ROOT_MIB,
+    probe_refresh_home, probe_refresh_home_read_only, recommended_home_partition_bytes,
+    scan_migration_candidates, scan_migration_candidates_read_only, MIN_SPLIT_REFRESH_ROOT_MIB,
 };
 
 use std::collections::BTreeSet;
@@ -304,7 +308,7 @@ pub fn build_welcome_checks(cfg: &Value, probe: &SystemProbe) -> Vec<CheckResult
     checks
 }
 
-pub fn probe_system(cfg: &Value) -> SystemProbe {
+fn probe_system_with_mode(cfg: &Value, read_only: bool) -> SystemProbe {
     let is_uefi = Path::new(SYSFS_EFI).is_dir();
     let secure_boot_enabled = detect_secure_boot(is_uefi);
     let total_ram_bytes = detect_total_ram_bytes();
@@ -314,9 +318,9 @@ pub fn probe_system(cfg: &Value) -> SystemProbe {
     let (has_battery, on_ac_power, battery_percent) = detect_power_supply();
     let internet_connected = detect_internet();
     let (gpus, has_hybrid_gpu, nvidia_support) = probe_gpus();
-    let disks = probe_disks();
+    let disks = probe_disks_with_mode(read_only);
     let raid_arrays = probe_raid_arrays();
-    let (lvm_pvs, lvm_vgs, lvm_lvs) = probe_lvm();
+    let (lvm_pvs, lvm_vgs, lvm_lvs) = probe_lvm_with_mode(read_only);
     let windows_detected = detect_windows_installed(&disks);
     let mut probe = SystemProbe {
         is_uefi,
@@ -340,6 +344,22 @@ pub fn probe_system(cfg: &Value) -> SystemProbe {
     };
     probe.checks = build_welcome_checks(cfg, &probe);
     probe
+}
+
+pub fn probe_system(cfg: &Value) -> SystemProbe {
+    probe_system_with_mode(cfg, false)
+}
+
+/// Hardware probe used by `--dry-run` paths.
+///
+/// Preserves read-only hardware/filesystem inspection (sysfs, lsblk, findmnt,
+/// non-mutating filesystem info modes, read-only/no-lock LVM metadata reports,
+/// RAID reports, and no-cache blkid) but never mounts filesystems, unmounts
+/// existing mounts, creates temporary mount directories, or invokes SMART
+/// (which can wake standby disks). Filesystem probes that require mounting are
+/// skipped.
+pub fn probe_system_read_only(cfg: &Value) -> SystemProbe {
+    probe_system_with_mode(cfg, true)
 }
 
 pub fn discover_timezones() -> Vec<String> {

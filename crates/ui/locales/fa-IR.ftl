@@ -1,3 +1,6 @@
+### language-name: فارسی
+### language-direction: rtl
+
 system-installer = نصب‌کنندهٔ سیستم
 sidebar-steps-heading = مراحل نصب
 dry-run-badge = حالت آزمایشی (پیش‌نمایش ایمن)
@@ -352,3 +355,32 @@ step-a11y-current = مرحله فعلی { $num }: { $title }
 step-a11y-upcoming = مرحله بعدی { $num }: { $title }
 err-welcome-requirements = بررسی پیش‌نیازهای سیستم ناموفق بود: { $items }.
 err-worker-disconnected = پردازشگر نصب به صورت غیرمنتظره و بدون ارسال وضعیت پایان متوقف شد.
+
+part-raid-enable-title = استفاده از RAID (mdadm یا Btrfs بومی)
+part-raid-enable-sub = دیسک‌ها را با RAID نرم‌افزاری mdadm (0/1/5/6/10) یا آینه RAID1 بومی Btrfs ترکیب کنید.
+part-raid-backend-title = پشتوانه RAID
+part-raid-backend-mdadm = RAID نرم‌افزاری mdadm (RAID 0/1/5/6/10)
+part-raid-backend-btrfs = Btrfs RAID1 بومی (آینه دو دیسکی، داده + فراداده)
+part-raid-native-profile-title = پروفایل Btrfs RAID بومی
+part-raid-native-profile-sub = RAID1 داده و فراداده را روی دقیقاً دو دیسک آینه می‌کند.
+part-raid-native-restrictions-title = محدودیت‌های Btrfs RAID1 بومی
+part-raid-native-restrictions-sub = نیازمند حالت پاک‌کردن دیسک روی UEFI با دقیقاً دو دیسک، Btrfs و بدون swap یا خواب زمستانی، رمزنگاری، LVM یا /home جداگانه است. روی هر دیسک ۱ GiB برای /boot و یک پارتیشن EFI رزرو می‌شود.
+part-raid-notice-title = اطلاعیه Btrfs RAID1 بومی
+part-raid-notice-changed = Btrfs RAID1 بومی به تنظیمات سازگار نیاز دارد؛ تغییر یافت: { $changes }
+part-raid-notice-changed-fs = فایل‌سیستم به Btrfs تغییر کرد.
+part-raid-notice-changed-swap = Swap به بدون Swap تغییر کرد.
+part-raid-notice-blocked = Btrfs RAID1 بومی انتخاب نشد زیرا: { $reasons }. این ناسازگاری‌ها را برطرف کرده و دوباره آن را انتخاب کنید.
+part-raid-blocker-not-erase = فقط حالت پاک‌کردن دیسک پشتیبانی می‌شود
+part-raid-blocker-legacy-bios = میان‌افزار UEFI لازم است (BIOS قدیمی پشتیبانی نمی‌شود)
+part-raid-blocker-two-disks = حداقل دو دیسک واجد شرایط غیر از رسانه زنده لازم است
+part-raid-blocker-disk-count = باید دقیقاً دو دیسک انتخاب شود
+part-raid-blocker-encrypt = رمزنگاری (LUKS2) باید غیرفعال باشد
+part-raid-blocker-lvm = LVM باید غیرفعال باشد
+part-raid-blocker-separate-home = /home جداگانه باید غیرفعال باشد
+part-raid-preview-btrfs = پاک‌کردن { $disks }: { $efi } MiB ESP FAT32 + ۱٫۰ GiB /boot روی هر دیسک -> Btrfs RAID1 بومی (داده + فراداده آینه‌ای) | ~{ $usable } قابل استفاده -> Btrfs
+part-raid-native-need-two = Btrfs RAID1 بومی به دقیقاً دو دیسک انتخاب‌شده نیاز دارد (اکنون { $count }).
+part-raid-native-invalid = پیکربندی Btrfs RAID1 بومی نامعتبر است: { $err }
+summary-extra-raid-btrfs = { " " }+ Btrfs RAID1 بومی (داده + فراداده آینه‌ای؛ هر دو دیسک پاک می‌شوند: { $disks })
+summary-extra-raid-mdadm = { " " }+ mdadm RAID: { $level } (دیسک‌های پاک‌شونده: { $disks })
+summary-btrfs-raid-target = Btrfs RAID1 بومی (پاک‌کردن { $disks })
+summary-mdadm-raid-target = mdadm RAID ({ $disks })

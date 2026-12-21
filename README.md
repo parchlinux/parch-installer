@@ -10,17 +10,17 @@ The installer uses a privilege-separated architecture: an unprivileged GTK4 UI (
 
 - **Online & Offline installation:** Copies the live rootfs image (`airootfs` / SquashFS / EROFS). When Online Mode is enabled and internet is available, initializes the target pacman keyring, refreshes package databases, and upgrades outdated packages.
 - **Partitioning modes:**
-  - **Erase disk:** Full wipe with optional separate `/home`, swap (`none`, `file`, `file-hibernate`, `partition`, `partition-hibernate`), LUKS2 encryption, **LVM2**, and **mdadm Software RAID** (0/1/5/6/10).
+  - **Erase disk:** Full wipe with optional separate `/home`, swap (`none`, `file`, `file-hibernate`, `partition`, `partition-hibernate`), LUKS2 encryption, **LVM2**, **mdadm Software RAID** (0/1/5/6/10), and native **Btrfs RAID1** (see scope below).
   - **Install alongside:** Shrinks an existing partition (Windows/Linux) for dual-boot.
   - **Refresh system:** Reinstalls the OS while keeping `/home` (on Btrfs, removes and recreates OS subvolumes; optionally migrates `/home` to a new partition).
   - **Manual:** Full partition editor plus dialogs to create **mdadm RAID arrays**, **LVM Volume Groups**, and **LVM Logical Volumes**.
 - **Automatic Btrfs subvolumes:** When Btrfs is used, automatically creates and mounts configured subvolumes (`/@`, `/@home`, `/@cache`, `/@log`, and `/@swap` for swapfiles; parent directories for nested subvolumes are created automatically).
-- **Bootloaders:** Supports **rEFInd** (default on UEFI when enabled) and **GRUB** (UEFI & Legacy BIOS, automatically locked to GRUB on Legacy BIOS). When rEFInd is combined with LUKS2, LVM, or `mdadm` 1.2 on UEFI, a plain 1 GiB `/boot` partition is reserved automatically. Secondary ESP and `/boot` partitions are synced for RAID1.
+- **Bootloaders:** Supports **rEFInd** (default on UEFI when enabled) and **GRUB** (UEFI & Legacy BIOS, automatically locked to GRUB on Legacy BIOS). When rEFInd is combined with LUKS2, LVM, or `mdadm` 1.2 on UEFI, a plain 1 GiB `/boot` partition is reserved automatically. Secondary ESP and `/boot` partitions are populated during installation for RAID1 (install-time copy; automated degraded boot and update-time secondary boot synchronization are not claimed).
 - **NVIDIA handling (`source = "auto"`):**
   - Turing+ (`device_id >= 0x1e00`): installs `nvidia-open` stack **only** when Online Mode is active; otherwise stays on in-kernel `nouveau`.
   - Pre-Turing legacy cards: stays on in-kernel `nouveau`.
 - **System tuning & UX:** Plymouth theme configuration, ZRAM, HiDPI autoscale, battery charge limit, RTC mode (`auto`/`localtime`/`utc`), multi-DM autologin (SDDM, Plasma Login, LightDM, GDM), user data migration, and password strength indicator using libadwaita semantic colors.
-- **Multilingual UI & RTL:** Built-in language selector menu supporting English (`en-US`), Persian (`fa-IR`, RTL), German (`de-DE`), and Simplified Chinese (`zh-CN`) via Fluent catalogs.
+- **Multilingual UI & RTL:** Built-in language selector menu supporting English (`en-US`), Persian (`fa-IR`, RTL), German (`de-DE`), Spanish (`es-ES`), French (`fr-FR`), Simplified Chinese (`zh-CN`), and Japanese (`ja-JP`) via auto-discovered Fluent catalogs.
 - **Extensible workflow & plugins:** Insert declarative `choice:<id>` or script-backed `plugin:<id>` steps into `/etc/parch-installer/`. See [PLUGINS.md](PLUGINS.md) for the full guide.
 
 ---
@@ -33,41 +33,66 @@ The project is organized as a Cargo workspace with strict safety lints (`unsafe_
 parch-installer/
 ├── crates/
 │   ├── app/                          # Unprivileged GUI binary (`parch-installer`)
-│   │   ├── src/bin/parch-installer.rs
+│   │   ├── src/main.rs               # CLI entry point and GTK startup
 │   │   └── tests/core_tests.rs       # End-to-end dry-run & IPC tests
 │   ├── worker/                       # Privileged backend binary (`parch-worker`)
-│   │   └── src/bin/parch-worker.rs
+│   │   └── src/main.rs               # CLI/IPC entry point and module wiring
 │   ├── core/                         # Shared engine, storage, probing, config, plugins
 │   │   ├── data/defaults.toml        # Packaged baseline configuration
 │   │   └── src/
 │   │       ├── config.rs             # Layered TOML loader & validator
 │   │       ├── engine.rs             # 6-phase `execute_install` orchestrator
-│   │       ├── model.rs              # Shared IPC, storage, probe, and plan types
+│   │       ├── model/
+│   │       │   ├── mod.rs            # Public model facade and re-exports
+│   │       │   ├── storage.rs        # RAID backends, filesystem/partition plans & operations
+│   │       │   ├── probe.rs          # Hardware, disks, readiness, LVM/RAID reports
+│   │       │   ├── migration.rs      # User migration candidates & refresh-home types
+│   │       │   ├── request.rs        # Install request, user, boot & tuning settings
+│   │       │   └── worker.rs         # JSON-lines worker commands & events
 │   │       ├── plugins.rs            # Choice & script plugin discovery/validation
 │   │       ├── rootfs.rs             # Rootfs extraction & kernel copy
 │   │       ├── disk/
 │   │       │   ├── mod.rs            # `MountContext`, `PreparedTarget`, teardown
 │   │       │   ├── prepare.rs        # `prepare_storage` mode handlers
-│   │       │   ├── operations.rs     # Partitioning, resize, `mkfs`, GPT sync
-│   │       │   ├── btrfs.rs          # Subvolume creation/deletion & swapfile
-│   │       │   ├── lvm_raid.rs       # LVM2 & mdadm creation, validation, mdadm.conf
+│   │       │   ├── operations.rs     # Partitioning, changes & GPT sync
+│   │       │   ├── filesystem/
+│   │       │   │   ├── mod.rs        # Filesystem format/root mount/resize dispatch
+│   │       │   │   ├── btrfs.rs      # Btrfs subvolumes, root mount, native Btrfs RAID1, resize & swapfile internals
+│   │       │   │   ├── ext4.rs       # ext4 format, root mount & resize (ext2/ext3 alias)
+│   │       │   │   ├── fat32.rs      # FAT32/vfat format & resize
+│   │       │   │   ├── xfs.rs        # XFS format & shrink safeguard
+│   │       │   │   ├── ntfs.rs       # NTFS/ntfs3 resize
+│   │       │   │   └── swap.rs       # Swapfile/swap partition setup
+│   │       │   ├── luks2.rs          # LUKS2 cryptsetup format/open/close helpers
+│   │       │   ├── lvm.rs            # LVM2 validation, layout setup & path inference
+│   │       │   ├── manual_storage.rs # Manual RAID/LVM operation orchestration
+│   │       │   ├── mdadm.rs          # mdadm array setup, validation, partition layout & mdadm.conf
 │   │       │   ├── fstab.rs          # `configured_btrfs_subvolumes` & fstab writer
 │   │       │   └── tests.rs          # Disk unit tests
 │   │       ├── probe/
 │   │       │   ├── mod.rs            # `probe_system`, welcome checks, tz/kb discovery
 │   │       │   ├── disks.rs          # Disk, SMART, live-media, shrink/hibernation probes
 │   │       │   ├── gpu.rs            # PCI/DRM GPU probe & NVIDIA classification
-│   │       │   ├── lvm_raid.rs       # Existing mdadm RAID & LVM PV/VG/LV probes
+│   │       │   ├── lvm.rs            # Existing LVM PV/VG/LV probes (read-only aware)
+│   │       │   ├── mdadm.rs          # Existing mdadm RAID array probing
 │   │       │   ├── migration.rs      # User migration & refresh `/home` probes
 │   │       │   └── tests.rs          # Probe unit tests
 │   │       └── sysconfig/
 │   │           ├── mod.rs            # Chroot runner, locale/kb, network, updates, plugins, cleanup
 │   │           ├── users.rs          # User accounts, multi-DM autologin, migration
 │   │           ├── nvidia.rs         # Kernel & NVIDIA package resolution/config
-│   │           ├── bootloader.rs     # Plymouth, mkinitcpio, OS prober, GRUB, rEFInd, ESP/boot sync
+│   │           ├── bootloader/
+│   │           │   ├── mod.rs        # Bootloader orchestration & dispatch
+│   │           │   ├── plymouth.rs   # Plymouth package/theme configuration
+│   │           │   ├── mkinitcpio.rs # Initramfs hooks, Btrfs RAID module & presets
+│   │           │   ├── grub.rs       # GRUB config rendering, install & OS prober script
+│   │           │   ├── refind.rs     # rEFInd config/themes deployment & install
+│   │           │   ├── detect.rs     # Dual-boot/OS detection & timeout resolution
+│   │           │   ├── shared.rs     # Bootloader package install/removal helpers
+│   │           │   └── sync.rs       # Secondary ESP & /boot partition sync
 │   │           └── tests.rs          # Sysconfig unit tests
 │   ├── ui/                           # GTK4/libadwaita UI, Blueprint templates, Fluent i18n
-│   │   ├── locales/                  # `en-US.ftl`, `fa-IR.ftl`, `de-DE.ftl`, `zh-CN.ftl`
+│   │   ├── locales/                  # Auto-discovered `*.ftl` Fluent catalogs
 │   │   ├── resources/                # `blp/`, `style.css`, `assets/`, `resources.gresource.xml`
 │   │   └── src/
 │   │       ├── lib.rs                # `APP_ID`, `InstallerState`, resource registration
@@ -75,13 +100,23 @@ parch-installer/
 │   │       ├── window.rs             # Wizard navigation, worker spawning, IPC loop
 │   │       └── pages/
 │   │           ├── welcome.rs
-│   │           ├── locale_kb.rs
+│   │           ├── locale.rs
+│   │           ├── keyboard.rs
+│   │           ├── locale_kb.rs        # Compatibility re-exports for LocalePage & KeyboardPage
 │   │           ├── parch_settings.rs
 │   │           ├── plugins_page.rs
 │   │           ├── users.rs
-│   │           ├── summary_install_finished.rs
+│   │           ├── summary.rs           # Summary page review rows
+│   │           ├── install.rs           # Installation progress, slideshow & log
+│   │           ├── finished.rs          # Completion result & guarded actions
+│   │           ├── summary_install_finished.rs # Compatibility re-exports for Summary/Install/FinishedPage
 │   │           └── partition/
-│   │               ├── mod.rs              # Partition page state, drawing, validation
+│   │               ├── mod.rs              # Partition page state, templates, mode visibility
+│   │               ├── drawing.rs          # Partition/alongside bars, drag & resize events
+│   │               ├── manual_editor.rs    # Manual partition list, selection & resize apply
+│   │               ├── disk_topology.rs    # Disk slot layout, free-space coalescing & allocation
+│   │               ├── plan_sync.rs        # Mode-specific storage plan synchronization
+│   │               ├── validation.rs       # Per-mode partition plan validation
 │   │               ├── manual_dialogs.rs   # New table, create/edit/resize/delete dialogs
 │   │               ├── refresh_alongside.rs# Refresh `/home` & alongside slider logic
 │   │               └── lvm_raid_dialogs.rs # Create RAID, Create VG, Create LV dialogs
@@ -114,6 +149,15 @@ parch-installer/
    - Without a one-shot flag, runs in **stdio JSON-Lines IPC mode**:
      - Commands: `Probe`, `ScanMigration`, `Install { request, probe, dry_run }`, `Quit`
      - Events: `Phase`, `Log`, `Probe`, `Migration`, `Finished`, `Failed`, `Error`, `Bye`
+
+### Dry-Run Mode (`--dry-run`)
+
+`--dry-run` is a strict read-only preview of the installer:
+
+- The UI shows the dry-run badge, runs read-only probes, skips privileged migration scans, and invokes the worker without Polkit escalation while passing `--dry-run` / `dry_run: true`.
+- Installation phases execute as a plan/report without partitioning, formatting, mounting, LUKS/LVM/RAID changes, bootloader writes, user-data migration, or installer/system mutations.
+- Host-facing UI side effects are suppressed: selecting a keyboard layout updates the proposed request and on-screen summary without calling `setxkbmap`; the Welcome support link is inert; the Install page log clipboard copy is disabled; and the Finished page hides and blocks reboot, error-log saving, and the support-forum action. The finished error log remains available for inspection in the UI.
+- Running without `--dry-run` preserves the normal live installer behavior.
 
 ---
 
@@ -165,6 +209,19 @@ btrfs_swap_subvolume = ["/@swap", "/swap"]
 - Other Btrfs subvolumes are mounted with `noatime,compress=zstd:3,space_cache=v2`.
 - In **Refresh** mode on Btrfs, OS subvolumes from the configured list are deleted (recursively) and recreated, while `/@home` is preserved unless migrated.
 
+### Native Btrfs RAID1
+
+In addition to the existing **mdadm** Software RAID backend (still the default and unchanged for 0/1/5/6/10 and manual arrays), Erase Disk mode supports native multi-device **Btrfs RAID1** when `raid_enabled` is true and `raid_backend` is `btrfs`.
+
+Scope and requirements:
+
+- **Erase Disk mode only**, **UEFI firmware**, **Btrfs** root, **RAID 1**, and **exactly two distinct whole disks** from the current probe (safe `/dev` paths, canonical uniqueness, known to the probe, not live media, not mounted, and large enough for the layout).
+- No swap or hibernation, no LVM, no LUKS encryption, and no separate `/home` partition.
+- Honours `[partition].allow_software_raid` (when false, native Btrfs RAID1 is rejected).
+- Each disk gets a GPT layout with the configured EFI System Partition and a plain ext4 `/boot` partition of 1024 MiB; the root member partitions are formatted with `mkfs.btrfs -d raid1 -m raid1` over both members, and only those two member devices are scanned with `btrfs device scan` before the top-level and root subvolume mounts. Existing Btrfs subvolume setup/mount options are reused, and the filesystem UUID is read through the primary root member path.
+- No mdadm array is created and no mdadm partition type is used. The first disk's ESP and `/boot` are used for the active UEFI boot path, while the second disk's ESP and `/boot` are recorded as secondary partitions for the existing install-time boot handling/copy. Automated boot from a degraded single member and update-time synchronization of the secondary ESP/`/boot` partitions are **not** claimed.
+- Live runs require the necessary tooling (`sfdisk`, `wipefs`, `partprobe`, `mkfs.fat`, `mkfs.ext4`, `mkfs.btrfs`, `btrfs`, `blkid`, `mount`, `umount`) before any wipe; dry-run remains strictly read-only.
+
 ---
 
 ## Plugins
@@ -181,6 +238,9 @@ Fluent translation catalogs live in `crates/ui/locales/`:
 - `fa-IR.ftl` — Persian (فارسی, RTL)
 - `de-DE.ftl` — German (Deutsch)
 - `zh-CN.ftl` — Simplified Chinese (简体中文)
+- `ja-JP.ftl` — Japanese (日本語)
+- `es-ES.ftl` — Spanish (Español)
+- `fr-FR.ftl` — French (Français)
 
 You can switch languages directly from the language menu on the Welcome screen, or override the system locale with `PARCH_INSTALLER_LANG`:
 
@@ -188,16 +248,19 @@ You can switch languages directly from the language menu on the Welcome screen, 
 PARCH_INSTALLER_LANG=fa-IR cargo run -p parch-installer
 PARCH_INSTALLER_LANG=de-DE cargo run -p parch-installer
 PARCH_INSTALLER_LANG=zh-CN cargo run -p parch-installer
+PARCH_INSTALLER_LANG=ja-JP cargo run -p parch-installer
+PARCH_INSTALLER_LANG=es-ES cargo run -p parch-installer
+PARCH_INSTALLER_LANG=fr-FR cargo run -p parch-installer
 ```
 
 ### Want to Add Your Language?
 
-Community translations are very welcome! If you speak another language, please feel free to open a **Pull Request**:
+Community translations are very welcome! Catalogs in `crates/ui/locales/*.ftl` are discovered automatically at build time, so no source-code registration is needed:
 
 1. Copy `crates/ui/locales/en-US.ftl` to `crates/ui/locales/<lang-REGION>.ftl` (for example, `fr-FR.ftl` or `es-ES.ftl`).
-2. Translate all message values while keeping message IDs and `{ $variable }` placeholders intact.
-3. Register the new locale in `crates/ui/src/localization.rs` (`SUPPORTED_LANGUAGES`, `Localizer::new`, and the key-parity test).
-4. Run `cargo test -p parch-installer-ui` to verify every key parses cleanly and matches `en-US.ftl`.
+2. Translate message values while keeping message IDs and `{ $variable }` placeholders intact. Partial catalogs are supported; missing messages fall back to English.
+3. Optionally add leading metadata comments such as `### language-name: Français` and `### language-direction: ltr` (or `rtl`) to control the language menu label and direction. Without them, the filename code and LTR are used.
+4. Run `cargo test -p parch-installer-ui` to verify the catalog parses cleanly.
 
 ---
 

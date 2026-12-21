@@ -1,10 +1,10 @@
 use eyre::{bail, Context, Result};
-use std::path::Path;
 use std::process::Command;
 
+use super::filesystem::{ext4, fat32, format_partition, resize_filesystem, swap};
 use super::{
-    ensure_clean_temp_mount, ensure_not_live_media, list_disk_partitions_live, parted_end_arg,
-    partition_path, probe_disk_size_mib, teardown_block_device, which_exists, MountContext,
+    ensure_not_live_media, list_disk_partitions_live, parted_end_arg, partition_path,
+    probe_disk_size_mib, teardown_block_device, which_exists, MountContext,
 };
 use crate::model::{PartitionOpKind, PartitionOperation, SystemProbe};
 
@@ -150,18 +150,13 @@ pub(super) fn wipe_and_partition_disk(
         if !ctx.dry_run {
             let _ = ctx.run("wipefs", &["-af", &efi_part], None, false);
         }
-        ctx.run("mkfs.fat", &["-F32", "-n", "EFI", &efi_part], None, true)?;
+        fat32::format(ctx, &efi_part, "EFI")?;
     }
     if !boot_part.is_empty() {
         if !ctx.dry_run {
             let _ = ctx.run("wipefs", &["-af", &boot_part], None, false);
         }
-        ctx.run(
-            "mkfs.ext4",
-            &["-F", "-L", "ParchBoot", &boot_part],
-            None,
-            true,
-        )?;
+        ext4::format(ctx, &boot_part, "ParchBoot")?;
     }
     if !ctx.dry_run && !swap_part.is_empty() {
         let _ = ctx.run("wipefs", &["-af", &swap_part], None, false);
@@ -173,12 +168,7 @@ pub(super) fn wipe_and_partition_disk(
         if !ctx.dry_run {
             let _ = ctx.run("wipefs", &["-af", &home_part], None, false);
         }
-        ctx.run(
-            "mkfs.ext4",
-            &["-F", "-L", "ParchHome", &home_part],
-            None,
-            true,
-        )?;
+        ext4::format(ctx, &home_part, "ParchHome")?;
     }
     Ok((efi_part, boot_part, swap_part, root_part, home_part))
 }
@@ -187,170 +177,17 @@ fn extract_part_number(op: &PartitionOperation) -> Result<u32> {
     if op.partition_number > 0 {
         return Ok(op.partition_number);
     }
-    let digits: String = op
+    let digits = op
         .partition_path
-        .chars()
-        .rev()
-        .take_while(|c| c.is_ascii_digit())
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect();
+        .rsplit(|c: char| !c.is_ascii_digit())
+        .next()
+        .unwrap_or("");
     digits.parse::<u32>().with_context(|| {
         format!(
             "Could not determine partition number for {}",
             op.partition_path
         )
     })
-}
-
-pub(super) fn mkfs_partition(
-    ctx: &MountContext,
-    part_path: &str,
-    fs: &str,
-    label: &str,
-) -> Result<()> {
-    match fs.to_lowercase().trim() {
-        "fat32" | "vfat" => {
-            let mut args = vec!["-F32"];
-            let lbl = label.chars().take(11).collect::<String>();
-            if !lbl.is_empty() {
-                args.push("-n");
-                args.push(&lbl);
-            }
-            args.push(part_path);
-            ctx.run("mkfs.fat", &args, None, true)?;
-        }
-        "ext4" => {
-            let mut args = vec!["-F"];
-            let lbl = label.chars().take(16).collect::<String>();
-            if !lbl.is_empty() {
-                args.push("-L");
-                args.push(&lbl);
-            }
-            args.push(part_path);
-            ctx.run("mkfs.ext4", &args, None, true)?;
-        }
-        "btrfs" => {
-            let mut args = vec!["-f"];
-            let lbl = label.chars().take(255).collect::<String>();
-            if !lbl.is_empty() {
-                args.push("-L");
-                args.push(&lbl);
-            }
-            args.push(part_path);
-            ctx.run("mkfs.btrfs", &args, None, true)?;
-        }
-        "xfs" => {
-            let mut args = vec!["-f"];
-            let lbl = label.chars().take(12).collect::<String>();
-            if !lbl.is_empty() {
-                args.push("-L");
-                args.push(&lbl);
-            }
-            args.push(part_path);
-            ctx.run("mkfs.xfs", &args, None, true)?;
-        }
-        "swap" | "linux-swap" => {
-            let mut args = Vec::new();
-            let lbl = label.chars().take(15).collect::<String>();
-            if !lbl.is_empty() {
-                args.push("-L");
-                args.push(&lbl);
-            }
-            args.push(part_path);
-            ctx.run("mkswap", &args, None, true)?;
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
-pub(super) fn resize_filesystem(
-    ctx: &MountContext,
-    part_path: &str,
-    fs: &str,
-    new_size_mib: u64,
-    grow: bool,
-) -> Result<()> {
-    let fs_l = fs.to_lowercase();
-    match fs_l.trim() {
-        "ext4" | "ext3" | "ext2" => {
-            if !ctx.dry_run {
-                let fsck = ctx.run("e2fsck", &["-fy", part_path], None, false)?;
-                if fsck.code >= 4 {
-                    bail!(
-                        "e2fsck reported uncorrected errors (exit code {}) on {part_path}; aborting resize.",
-                        fsck.code
-                    );
-                }
-            }
-            if grow {
-                ctx.run("resize2fs", &[part_path], None, true)?;
-            } else {
-                let target_mib = new_size_mib.saturating_sub(2).max(1);
-                let sz = format!("{target_mib}M");
-                ctx.run("resize2fs", &[part_path, &sz], None, true)?;
-            }
-        }
-        "btrfs" => {
-            let mnt = Path::new("/tmp/parch-btrfs-resize");
-            ensure_clean_temp_mount(ctx, mnt)?;
-            let mnt_s = mnt.to_string_lossy().to_string();
-            ctx.run(
-                "mount",
-                &["-o", "subvolid=5", part_path, &mnt_s],
-                None,
-                true,
-            )?;
-            let target_sz = if grow {
-                "max".to_string()
-            } else {
-                let target_mib = new_size_mib.saturating_sub(2).max(1);
-                format!("{target_mib}m")
-            };
-            let res = ctx.run(
-                "btrfs",
-                &["filesystem", "resize", &target_sz, &mnt_s],
-                None,
-                true,
-            );
-            let _ = ctx.run("umount", &[&mnt_s], None, false);
-            res?;
-        }
-        "ntfs" | "ntfs3" => {
-            if grow {
-                ctx.run("ntfsresize", &["-f", part_path], None, true)?;
-            } else {
-                // ntfsresize treats bare integers as exact bytes (matching parted MiB, unlike -s NM decimal MB)
-                let bytes = new_size_mib.saturating_sub(2).max(1) * 1024 * 1024;
-                let sz = bytes.to_string();
-                ctx.run("ntfsresize", &["-f", "-s", &sz, part_path], None, true)?;
-            }
-        }
-        "fat32" | "vfat" => {
-            if which_exists("fatresize") {
-                let sz = format!("{new_size_mib}MiB");
-                ctx.run("fatresize", &["-s", &sz, part_path], None, true)?;
-            } else if !ctx.dry_run {
-                bail!(
-                    "Cannot resize FAT32 partition {part_path}: 'fatresize' tool is not installed."
-                );
-            } else {
-                ctx.log(&format!(
-                    "[dry-run] Would run fatresize on {part_path} ({new_size_mib}MiB)"
-                ));
-            }
-        }
-        "xfs" if !grow => {
-            bail!("Shrinking XFS filesystems is not supported ({part_path}).");
-        }
-        other if !grow => {
-            bail!("Shrinking '{other}' filesystem is not supported ({part_path}); refusing to truncate partition.");
-        }
-        _ => {}
-    }
-    Ok(())
 }
 
 pub(super) fn ensure_unmounted_for_op(ctx: &MountContext, part_path: &str) {
@@ -483,7 +320,7 @@ pub fn apply_partition_operations(
                     let _ = ctx.run("partprobe", &[&op.disk_path], None, false);
                     let _ = ctx.run("udevadm", &["settle"], None, false);
                     if matches!(op.filesystem.to_lowercase().trim(), "linux-swap" | "swap") {
-                        ctx.run("mkswap", &[&op.partition_path], None, true)?;
+                        swap::format(ctx, &op.partition_path, "")?;
                     }
                 }
 
@@ -513,7 +350,7 @@ pub fn apply_partition_operations(
                     let _ = ctx.run("partprobe", &[&op.disk_path], None, false);
                     let _ = ctx.run("udevadm", &["settle"], None, false);
                     if matches!(op.filesystem.to_lowercase().trim(), "linux-swap" | "swap") {
-                        ctx.run("mkswap", &[&op.partition_path], None, true)?;
+                        swap::format(ctx, &op.partition_path, "")?;
                     } else if !op.filesystem.is_empty() {
                         resize_filesystem(
                             ctx,
@@ -598,7 +435,7 @@ pub fn apply_partition_operations(
                             teardown_block_device(ctx, &op.partition_path);
                             let _ = ctx.run("wipefs", &["-af", &op.partition_path], None, false);
                         }
-                        mkfs_partition(ctx, &op.partition_path, &op.filesystem, &op.label)?;
+                        format_partition(ctx, &op.partition_path, &op.filesystem, &op.label)?;
                     }
                 }
             }
@@ -608,7 +445,7 @@ pub fn apply_partition_operations(
                     let _ = ctx.run("wipefs", &["-af", &op.partition_path], None, false);
                 }
                 if !op.filesystem.is_empty() && op.filesystem != "unformatted" {
-                    mkfs_partition(ctx, &op.partition_path, &op.filesystem, &op.label)?;
+                    format_partition(ctx, &op.partition_path, &op.filesystem, &op.label)?;
                 }
                 if !op.flags.is_empty() {
                     let num = extract_part_number(op)?;

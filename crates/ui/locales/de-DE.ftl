@@ -1,3 +1,6 @@
+### language-name: Deutsch
+### language-direction: ltr
+
 system-installer = System-Installationsprogramm
 sidebar-steps-heading = Installationsschritte
 dry-run-badge = Testmodus (Sichere Vorschau)
@@ -352,3 +355,32 @@ step-a11y-current = Aktueller Schritt { $num }: { $title }
 step-a11y-upcoming = Kommender Schritt { $num }: { $title }
 err-welcome-requirements = Systemanforderungen nicht erfüllt: { $items }.
 err-worker-disconnected = Privilegierter Worker wurde unerwartet ohne Abschlussstatus beendet.
+
+part-raid-enable-title = RAID verwenden (mdadm oder natives Btrfs)
+part-raid-enable-sub = Laufwerke mit mdadm RAID (0/1/5/6/10) oder nativem Btrfs RAID1 spiegeln.
+part-raid-backend-title = RAID-Backend
+part-raid-backend-mdadm = mdadm Software-RAID (RAID 0/1/5/6/10)
+part-raid-backend-btrfs = Natives Btrfs RAID1 (2-Laufwerk-Spiegel, Daten + Metadaten)
+part-raid-native-profile-title = Natives Btrfs RAID-Profil
+part-raid-native-profile-sub = RAID1 spiegelt Daten und Metadaten über genau zwei Laufwerke.
+part-raid-native-restrictions-title = Einschränkungen für natives Btrfs RAID1
+part-raid-native-restrictions-sub = Erfordert „Disk löschen“ auf UEFI mit genau zwei Laufwerken, Btrfs sowie kein Auslagerungs-/Hibernationslaufwerk, keine Verschlüsselung, kein LVM und kein separates /home. Auf jedem Laufwerk werden 1 GiB /boot und eine EFI-Partition reserviert.
+part-raid-notice-title = Hinweis zu nativem Btrfs RAID1
+part-raid-notice-changed = Natives Btrfs RAID1 erfordert kompatible Einstellungen; angepasst: { $changes }
+part-raid-notice-changed-fs = Dateisystem auf Btrfs umgestellt.
+part-raid-notice-changed-swap = Auslagerung auf „Kein Swap“ umgestellt.
+part-raid-notice-blocked = Natives Btrfs RAID1 wurde nicht ausgewählt, weil: { $reasons }. Behebe diese Unvereinbarkeiten und wähle es erneut.
+part-raid-blocker-not-erase = nur der Modus „Disk löschen“ unterstützt wird
+part-raid-blocker-legacy-bios = UEFI-Firmware erforderlich ist (Legacy-BIOS wird nicht unterstützt)
+part-raid-blocker-two-disks = mindestens zwei geeignete Nicht-Live-Laufwerke erforderlich sind
+part-raid-blocker-disk-count = genau zwei Laufwerke ausgewählt sein müssen
+part-raid-blocker-encrypt = Verschlüsselung (LUKS2) deaktiviert sein muss
+part-raid-blocker-lvm = LVM deaktiviert sein muss
+part-raid-blocker-separate-home = separates /home deaktiviert sein muss
+part-raid-preview-btrfs = Löscht { $disks }: { $efi } MiB FAT32-ESP + 1,0 GiB /boot pro Laufwerk -> Natives Btrfs RAID1 (Daten + Metadaten gespiegelt) | ~{ $usable } nutzbar -> Btrfs
+part-raid-native-need-two = Natives Btrfs RAID1 erfordert genau zwei ausgewählte Laufwerke (derzeit { $count }).
+part-raid-native-invalid = Konfiguration für natives Btrfs RAID1 ist ungültig: { $err }
+summary-extra-raid-btrfs = { " " }+ Natives Btrfs RAID1 (Daten + Metadaten gespiegelt; löscht beide Laufwerke: { $disks })
+summary-extra-raid-mdadm = { " " }+ mdadm RAID: { $level } (löscht Laufwerke: { $disks })
+summary-btrfs-raid-target = Natives Btrfs RAID1 (löscht { $disks })
+summary-mdadm-raid-target = mdadm RAID ({ $disks })

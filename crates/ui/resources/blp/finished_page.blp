@@ -34,6 +34,8 @@ template $ParchFinishedPage : Adw.Bin {
       Button reboot_btn {
         label: "_Restart System";
         use-underline: true;
+        visible: false;
+        sensitive: false;
         styles ["suggested-action", "pill"]
       }
     };

@@ -12,6 +12,23 @@ use parch_installer_core::probe::{
     probe_refresh_home, recommended_home_partition_bytes, MIN_SPLIT_REFRESH_ROOT_MIB,
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RefreshHomeProbeMode {
+    DryRunSynthetic,
+    RootDirect,
+    PrivilegedWorker,
+}
+
+fn refresh_home_probe_mode(dry_run: bool, is_root: bool) -> RefreshHomeProbeMode {
+    if dry_run {
+        RefreshHomeProbeMode::DryRunSynthetic
+    } else if is_root {
+        RefreshHomeProbeMode::RootDirect
+    } else {
+        RefreshHomeProbeMode::PrivilegedWorker
+    }
+}
+
 impl PartitionPage {
     fn resolve_worker_bin(config_dir: Option<&std::path::Path>) -> Vec<String> {
         let on_path = std::env::var("PATH")
@@ -105,13 +122,13 @@ impl PartitionPage {
     pub(super) fn rebuild_refresh_home_targets(&self, state: &SharedState) {
         let imp = self.imp();
         let root_part = self.chosen_refresh_part(&imp.refresh_root_row);
-        let eligible = imp.eligible_disks.borrow().clone();
+        let eligible = imp.eligible_disks.borrow();
 
         let mut free_opts = Vec::new();
         let mut root_opts = Vec::new();
         let mut other_part_opts = Vec::new();
 
-        for d in &eligible {
+        for d in eligible.iter() {
             if !d.partitions.is_empty() {
                 for slot in self.build_initial_slots(d) {
                     if slot.is_free && slot.size_mib >= 2048 {
@@ -147,7 +164,7 @@ impl PartitionPage {
                         start_mib: (p.start_bytes / (1024 * 1024)).max(1),
                         orig_mib: p_mib,
                         new_home_number,
-                        part_type: part_type.clone(),
+                        part_type,
                         mbr_slots_full,
                         hibernated: p.hibernated_ntfs,
                     };
@@ -159,6 +176,8 @@ impl PartitionPage {
                 }
             }
         }
+
+        drop(eligible);
 
         let mut all = Vec::new();
         all.extend(free_opts);
@@ -262,79 +281,80 @@ impl PartitionPage {
         let root_c = root_part.clone();
 
         std::thread::spawn(move || {
-            let res = if nix::unistd::geteuid().is_root() {
-                probe_refresh_home(&root_c)
-            } else if dry {
-                let total = part_meta
-                    .as_ref()
-                    .map(|p| p.size_bytes)
-                    .unwrap_or(40 * 1024 * 1024 * 1024);
-                let used_home = 2 * 1024 * 1024 * 1024;
-                let root_used = part_meta
-                    .as_ref()
-                    .and_then(|p| p.estimated_min_bytes)
-                    .unwrap_or(10 * 1024 * 1024 * 1024);
-                RefreshHomeProbe {
-                    root_partition: root_c.clone(),
-                    root_fs: part_meta
+            let res = match refresh_home_probe_mode(dry, nix::unistd::geteuid().is_root()) {
+                RefreshHomeProbeMode::DryRunSynthetic => {
+                    let total = part_meta
                         .as_ref()
-                        .map(|p| p.fs_type.to_lowercase())
-                        .unwrap_or_else(|| "btrfs".into()),
-                    root_total_bytes: total,
-                    has_home_dir: true,
-                    home_source_subpath: "@home".into(),
-                    home_used_bytes: used_home,
-                    min_recommended_home_bytes: recommended_home_partition_bytes(used_home),
-                    root_used_bytes: root_used,
-                    error: String::new(),
+                        .map(|p| p.size_bytes)
+                        .unwrap_or(40 * 1024 * 1024 * 1024);
+                    let used_home = 2 * 1024 * 1024 * 1024;
+                    let root_used = part_meta
+                        .as_ref()
+                        .and_then(|p| p.estimated_min_bytes)
+                        .unwrap_or(10 * 1024 * 1024 * 1024);
+                    RefreshHomeProbe {
+                        root_partition: root_c.clone(),
+                        root_fs: part_meta
+                            .as_ref()
+                            .map(|p| p.fs_type.to_lowercase())
+                            .unwrap_or_else(|| "btrfs".into()),
+                        root_total_bytes: total,
+                        has_home_dir: true,
+                        home_source_subpath: "@home".into(),
+                        home_used_bytes: used_home,
+                        min_recommended_home_bytes: recommended_home_partition_bytes(used_home),
+                        root_used_bytes: root_used,
+                        error: String::new(),
+                    }
                 }
-            } else {
-                let has_pkexec = std::env::var("PATH")
-                    .ok()
-                    .and_then(|paths| {
-                        paths
-                            .split(':')
-                            .map(|dir| std::path::Path::new(dir).join("pkexec"))
-                            .find(|p| p.is_file())
-                    })
-                    .is_some();
-                let mut cmd = if has_pkexec {
-                    let mut c = std::process::Command::new("pkexec");
-                    c.args(&worker_cmd);
-                    c
-                } else {
-                    let mut c = std::process::Command::new(&worker_cmd[0]);
-                    c.args(&worker_cmd[1..]);
-                    c
-                };
-                cmd.args(["--probe-refresh-home", &root_c]);
-                match cmd.output() {
-                    Ok(o) if o.status.success() => {
-                        serde_json::from_slice::<RefreshHomeProbe>(&o.stdout).unwrap_or_else(|e| {
+                RefreshHomeProbeMode::RootDirect => probe_refresh_home(&root_c),
+                RefreshHomeProbeMode::PrivilegedWorker => {
+                    let has_pkexec = std::env::var("PATH")
+                        .ok()
+                        .and_then(|paths| {
+                            paths
+                                .split(':')
+                                .map(|dir| std::path::Path::new(dir).join("pkexec"))
+                                .find(|p| p.is_file())
+                        })
+                        .is_some();
+                    let mut cmd = if has_pkexec {
+                        let mut c = std::process::Command::new("pkexec");
+                        c.args(&worker_cmd);
+                        c
+                    } else {
+                        let mut c = std::process::Command::new(&worker_cmd[0]);
+                        c.args(&worker_cmd[1..]);
+                        c
+                    };
+                    cmd.args(["--probe-refresh-home", &root_c]);
+                    match cmd.output() {
+                        Ok(o) if o.status.success() => serde_json::from_slice::<RefreshHomeProbe>(
+                            &o.stdout,
+                        )
+                        .unwrap_or_else(|e| RefreshHomeProbe {
+                            root_partition: root_c.clone(),
+                            error: format!("Failed to parse /home inspection output: {e}"),
+                            ..Default::default()
+                        }),
+                        Ok(o) => {
+                            let err_s = String::from_utf8_lossy(&o.stderr).trim().to_string();
                             RefreshHomeProbe {
                                 root_partition: root_c.clone(),
-                                error: format!("Failed to parse /home inspection output: {e}"),
+                                error: if err_s.is_empty() {
+                                    "Authorization cancelled or failed while inspecting /home partition.".into()
+                                } else {
+                                    format!("Could not inspect {root_c}: {err_s}")
+                                },
                                 ..Default::default()
                             }
-                        })
-                    }
-                    Ok(o) => {
-                        let err_s = String::from_utf8_lossy(&o.stderr).trim().to_string();
-                        RefreshHomeProbe {
-                            root_partition: root_c.clone(),
-                            error: if err_s.is_empty() {
-                                "Authorization cancelled or failed while inspecting /home partition.".into()
-                            } else {
-                                format!("Could not inspect {root_c}: {err_s}")
-                            },
-                            ..Default::default()
                         }
+                        Err(e) => RefreshHomeProbe {
+                            root_partition: root_c.clone(),
+                            error: format!("Failed to launch disk inspector: {e}"),
+                            ..Default::default()
+                        },
                     }
-                    Err(e) => RefreshHomeProbe {
-                        root_partition: root_c.clone(),
-                        error: format!("Failed to launch disk inspector: {e}"),
-                        ..Default::default()
-                    },
                 }
             };
             let _ = tx.send(res);
@@ -723,5 +743,30 @@ impl PartitionPage {
         }
         imp.alongside_right_label
             .set_text(&format!("Parch Linux: {new_gib:.1} GiB"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{refresh_home_probe_mode, RefreshHomeProbeMode};
+
+    #[test]
+    fn dry_run_refresh_probe_prefers_safe_mode_even_as_root() {
+        assert_eq!(
+            refresh_home_probe_mode(true, true),
+            RefreshHomeProbeMode::DryRunSynthetic
+        );
+        assert_eq!(
+            refresh_home_probe_mode(true, false),
+            RefreshHomeProbeMode::DryRunSynthetic
+        );
+        assert_eq!(
+            refresh_home_probe_mode(false, true),
+            RefreshHomeProbeMode::RootDirect
+        );
+        assert_eq!(
+            refresh_home_probe_mode(false, false),
+            RefreshHomeProbeMode::PrivilegedWorker
+        );
     }
 }

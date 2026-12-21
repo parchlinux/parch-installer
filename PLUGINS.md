@@ -204,7 +204,7 @@ default = ""
 | `subtitle` | string | No | Optional subtitle text. |
 | `banner_image` | string | No | Absolute or plugin-relative path to a banner image. |
 | `banner_alt` | string | No | Alt text for the banner image. |
-| `supports_dry_run` | bool | No | If `false` (default), `apply.sh` is skipped in `--dry-run` mode and only logged. |
+| `supports_dry_run` | bool | No | Accepted for backward compatibility, but ignored: in `--dry-run` mode **no** script plugin hooks (`validate.sh` or `apply.sh`) are executed, regardless of this value. |
 | `fields` | array | No | List of `[[fields]]` UI controls. |
 
 #### Supported Field Types (`fields[].type`)
@@ -224,8 +224,9 @@ Both hooks are invoked with `bash <script>` and receive the user's answers as a 
 
 ### `validate.sh`
 
-Runs when the user tries to leave the plugin page.
+Runs when the user tries to leave the plugin page in a real installation.
 
+- **Dry-run:** `validate.sh` is never executed in `--dry-run` mode (even when `supports_dry_run = true`); validation is skipped and a skip message is logged.
 - **Stdin:** JSON object of field answers, e.g. `{"shell":"zsh","enable_ssh":false,"mirror_note":""}`.
 - **Environment variables:**
   - `PARCH_PLUGIN_DIR`: absolute path to the plugin directory.
@@ -266,7 +267,7 @@ Runs during Phase 2 of installation after `run_online_updates`.
   - `PARCH_DRY_RUN`: `"1"` in dry-run mode, otherwise `"0"`.
 - **Stdout / Stderr:** Every line is streamed into the installer log.
 - **Exit code:** Non-zero aborts the installation with an error showing the plugin ID and exit code.
-- **Dry-run:** If `PARCH_DRY_RUN=1` and `supports_dry_run = false` in `plugin.toml`, `apply.sh` is not executed (only logged).
+- **Dry-run:** In `--dry-run` mode `apply.sh` is never executed, even when `supports_dry_run = true` in `plugin.toml`. The installer only writes a dry-run skip message to the log; `PARCH_DRY_RUN=1` is provided for reference only because script hooks are not run in dry-run.
 
 #### Example `apply.sh`
 
@@ -304,7 +305,7 @@ fi
    parch-installer --config-dir /path/to/test-config --check-config
    ```
 
-2. Run the full UI in safe dry-run mode (no disks are modified):
+2. Run the full UI in safe dry-run mode (no disks are modified and plugin scripts are not executed; declarative choice-plugin actions are only simulated/logged):
 
    ```bash
    parch-installer --config-dir /path/to/test-config --dry-run

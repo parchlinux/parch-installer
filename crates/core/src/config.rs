@@ -41,8 +41,7 @@ pub fn resolve_config_dir(override_dir: Option<&Path>) -> PathBuf {
 pub fn parse_toml_file(path: &Path) -> Result<Value> {
     let content = fs::read_to_string(path)
         .with_context(|| format!("Failed to read TOML config {}", path.display()))?;
-    let val: Value = content
-        .parse()
+    let val: Value = toml::from_str(&content)
         .with_context(|| format!("Invalid TOML syntax in {}", path.display()))?;
     if !val.is_table() {
         bail!("Expected TOML table at root of {}", path.display());
@@ -93,14 +92,17 @@ pub fn deep_merge_config(base: Value, override_val: Value) -> Value {
             }
         }
 
-        match (base_tbl.get(key).cloned(), val.is_table()) {
-            (Some(existing), true) if existing.is_table() => {
+        if val.is_table() {
+            if let Some(existing) = base_tbl
+                .get(key)
+                .filter(|existing| existing.is_table())
+                .cloned()
+            {
                 base_tbl.insert(key.clone(), deep_merge_config(existing, val.clone()));
-            }
-            _ => {
-                base_tbl.insert(key.clone(), val.clone());
+                continue;
             }
         }
+        base_tbl.insert(key.clone(), val.clone());
     }
 
     Value::Table(base_tbl)
@@ -111,9 +113,7 @@ pub fn load_config(config_dir: Option<&Path>) -> Result<Value> {
     let base_raw = if defaults_file.is_file() {
         parse_toml_file(defaults_file)?
     } else {
-        EMBEDDED_DEFAULTS_TOML
-            .parse::<Value>()
-            .context("Failed to parse embedded defaults.toml")?
+        toml::from_str(EMBEDDED_DEFAULTS_TOML).context("Failed to parse embedded defaults.toml")?
     };
 
     let mut merged = base_raw;

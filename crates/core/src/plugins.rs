@@ -280,6 +280,16 @@ pub fn run_plugin_validate(
     let Some(script) = &plugin.validate_script else {
         return Ok(());
     };
+    if dry_run {
+        // Script plugin hooks are arbitrary user code; never execute them in dry-run,
+        // even when the manifest still carries the legacy `supports_dry_run = true` flag.
+        tracing::info!(
+            plugin = %plugin.manifest.id,
+            script = %script.display(),
+            "skipping script plugin validation hook in dry-run mode"
+        );
+        return Ok(());
+    }
     let mut child = Command::new("bash")
         .arg(script)
         .env("PARCH_PLUGIN_DIR", &plugin.plugin_dir)
