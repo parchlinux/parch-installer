@@ -123,7 +123,8 @@ parch-installer/
 │   └── utils/                        # Formatting helpers (`format_gib`, `format_mib`)
 ├── data/                             # Desktop entry, Polkit policy, SVG icon
 ├── PKGBUILD                          # Arch Linux package build script
-└── PLUGINS.md                        # Plugin authoring guide
+├── PLUGINS.md                        # Plugin authoring guide
+└── CONFIG.md                         # Configuration reference guide
 ```
 
 ---
@@ -187,6 +188,8 @@ Configuration is merged in order from lowest to highest priority:
 Override the config directory with `--config-dir DIR` or `PARCH_INSTALLER_CONFIG_DIR`.
 
 Main TOML sections: `[distro]`, `[branding]`, `[workflow]`, `[requirements]`, `[locale]`, `[parch]`, `[partition]`, `[source]`, `[bootloader]`, `[nvidia]`, `[packages]`, `[cleanup]`, and `[plugins.<id>]`.
+
+For the full schema, defaults, merge rules (`_extra`/`_append`/`_remove`), and ISO override examples, see **[CONFIG.md](CONFIG.md)**.
 
 ### Btrfs Subvolumes
 
